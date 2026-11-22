@@ -8,10 +8,9 @@ PocketFiles is a Manifest V3 extension for desktop Chromium browsers. It require
 
 ## Features
 
-- **Folder browsing:** connect a folder, then discover each nested directory as you open it.
+- **Folder browsing:** connect a folder and browse its accessible subfolders.
 - **Search and navigation:** search file and folder names, use breadcrumbs, and switch between All files, Recent, and Favorites.
-- **On-demand folder discovery:** inspect the current directory surface only; nested folders are discovered when opened.
-- **Persistent local index:** restore each visited directory from IndexedDB and reconcile its direct children independently.
+- **Persistent local index:** restore discovered entries quickly and refresh each directory surface on demand.
 - **Flexible views:** browse in list or grid layout, with virtualized rendering for large result sets.
 - **File previews:** preview images, PDFs, and common text-based files up to 2 MB.
 - **Drag and drop:** drag files to supported upload fields or drop files into the connected folder.
@@ -37,11 +36,11 @@ Open PocketFiles and select **Connect folder**. Choose the folder you want to wo
 
 ### 2. Browse and find files
 
-PocketFiles discovers one directory surface at a time. Connecting a folder lists its immediate files and subfolders; the contents of a nested folder are discovered only when you open that folder. Each visited directory is cached and reconciled independently, so opening one branch does not scan its siblings or descendants. Large file lists and search results are virtualized, and direct folder navigation uses a cached parent-to-children lookup. Search covers previously discovered folders and files; open a folder to add its contents to the searchable catalogue. Reopening a directory within five minutes of its last successful check reuses its cached contents; after that cooldown, the directory is checked when it is opened again. Select **Refresh** to check the current directory immediately. Changes made outside PocketFiles may remain unlisted until that directory is reopened after the cooldown or refreshed. If the browser asks for folder permission again after a restart, cached directory contents remain available; select **Reconnect folder** to grant access. Actions that read or write actual files remain unavailable until access is restored. Navigate with breadcrumbs and switch between **All files**, **Recent**, and **Favorites**. Choose list or grid view to suit the task.
+PocketFiles discovers only the immediate children of the folder currently being browsed. Opening a directory discovers that directory's direct children; unopened nested folders are left untouched. Search defaults to **Discover**, which searches the catalogue already found. Tap the search-scope button to cycle between **Discover** and **Entire folder**; **Entire folder** explicitly traverses nested directories before searching, with progress and a Cancel control. Completed whole-folder discovery is reused for five minutes. File size, modification date, and MIME type are hydrated only for visible rows, with at most three concurrent reads and a five-minute metadata freshness window. Large file lists and search results are virtualized so only the visible rows are mounted, and direct folder navigation uses a cached parent-to-children lookup. The saved catalogue is displayed first on later openings. Select **Refresh** to rescan the current directory surface immediately. Changes made outside PocketFiles may remain unlisted until that directory is reopened after its five-minute cache window or manually refreshed. If the browser asks for folder permission again after a restart, the cached catalogue remains available for browsing and search; select **Reconnect folder** to grant access. Actions that read or write actual files remain unavailable until access is restored. Search by file or folder name, navigate with breadcrumbs, and switch between **All files**, **Recent**, and **Favorites**. Choose list or grid view to suit the task.
 
 ### 3. Preview and manage files
 
-Open supported images, PDFs, and text-based files in the preview. Save files, create ZIP archives, extract supported ZIP archives, or use drag and drop with compatible browser destinations. The built-in ZIP reader supports Store and Deflate entries; encrypted archives and ZIP64 are not supported.
+Click a file to preview it or a folder to open it. To select items, check an item checkbox; while selection is active, clicking a file or folder row adds or removes that item instead of opening or previewing it. The checkbox beside the selection count selects or clears all items currently shown (the current folder’s direct children in **All files** view). Clear the selection to return to normal open and preview behavior. Save files, create ZIP archives, extract supported ZIP archives, or use drag and drop with compatible browser destinations. The built-in ZIP reader supports Store and Deflate entries; encrypted archives and ZIP64 are not supported.
 
 ### 4. Copy files to your desktop
 
@@ -51,7 +50,7 @@ Browsing, previews, Save, and ZIP actions work without the Desktop Bridge. See t
 
 ### 5. Understand where data is stored
 
-The selected folder handle and metadata for discovered directory surfaces are stored in IndexedDB. Each record includes a name, relative path, entry type, file size and modification time when available, and a browser-managed file or directory handle; file contents are not stored. A directory's immediate entries are discovered when the user opens that directory. Preferences such as theme, favorites, and recent items use Chrome's local extension storage. File browsing and processing take place locally in the extension.
+The selected folder handle and a local index are stored in IndexedDB. The index records discovered names, relative paths, entry types, browser-managed file or directory handles, and lazily hydrated file metadata such as size, modification time, and MIME type; it does not store file contents. Preferences such as theme, favorites, and recent items use Chrome's local extension storage. File browsing and processing take place locally in the extension.
 
 ## Try the sample files
 
@@ -85,10 +84,11 @@ The manifest specifies Chrome 116 or later. After changing extension files, retu
 | `sidepanel.html` | Markup for the PocketFiles side panel. |
 | `sidepanel.css` | Layout, themes, and component styling. |
 | `sidepanel.js` | Folder access, indexing coordination, search, navigation, previews, file actions, and local preferences. |
-| `index-db.js` | Versioned IndexedDB storage for folder handles, parent-path indexed records, and per-directory scan metadata. |
-| `indexer.js` | On-demand directory-surface discovery, per-directory cooldown policy, metadata comparison, and stale-entry cleanup. |
+| `index-db.js` | Versioned IndexedDB storage for folder handles, persistent entry metadata, and index state. |
+| `indexer.js` | Immediate-child directory discovery, metadata freshness helpers, and stale-entry cleanup for the discovered surface. |
 | `search-worker.js` | Lazily initialized trigram search index with substring verification and short-query fallback. |
 | `list-utils.js` | Directory-child indexing and list/grid virtualization calculations. |
+| `selection-utils.js` | Visible-item selection summaries, select-all behavior, and individual selection toggles. |
 | `background.js` | Configures the side panel to open from the extension toolbar action. |
 | `zip.js` | ZIP archive creation and extraction support. |
 | `icons/` | Extension icons and the project logo. |

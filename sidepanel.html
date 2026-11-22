@@ -44,10 +44,16 @@
       <section class="search-section" aria-label="Search files">
         <label class="search-box" for="search-input">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.5 15.5 4.2 4.2"/></svg>
-          <input id="search-input" type="search" placeholder="Search discovered files and folders..." autocomplete="off" spellcheck="false">
+          <input id="search-input" type="search" placeholder="Search files and folders..." autocomplete="off" spellcheck="false">
           <kbd>/</kbd>
         </label>
-        <div class="search-meta"><span id="search-hint">Search previously discovered folders and files</span><span id="item-count">—</span></div>
+        <div class="search-meta">
+          <span id="search-hint">Search discovered items in this folder</span>
+          <div class="search-meta-controls">
+            <button id="scope-toggle-button" class="scope-button" type="button" aria-pressed="false" aria-label="Current search scope: Discover. Switch to Entire folder" title="Switch to Entire folder">Discover</button>
+            <span id="item-count">—</span>
+          </div>
+        </div>
       </section>
 
       <nav class="view-tabs" aria-label="File views">
@@ -75,8 +81,11 @@
           </div>
         </div>
 
-        <div id="selection-toolbar" class="selection-toolbar" hidden>
-          <span id="selection-count">0 selected</span>
+        <div id="selection-toolbar" class="selection-toolbar" aria-hidden="true" inert>
+          <label class="selection-master" title="Select all items currently shown">
+            <input id="select-visible-checkbox" class="file-select" type="checkbox" aria-label="Select all items currently shown">
+            <span id="selection-count">0 selected</span>
+          </label>
           <div class="selection-actions">
             <button id="compress-button" class="small-action" type="button" aria-label="Create ZIP from selected files and folders">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8l4 4v12H4V4h4Z"/><path d="M8 4v5h8V4M10 13h4m-4 3h4"/></svg>
@@ -97,7 +106,8 @@
         </div>
 
         <div id="scan-status" class="scan-status" role="status" aria-live="polite" aria-atomic="true" aria-busy="false" hidden>
-          <span class="spinner" aria-hidden="true"></span><span id="scan-status-text">Indexing folder…</span>
+          <span class="spinner" aria-hidden="true"></span><span id="scan-status-text">Discovering folder…</span>
+          <button id="cancel-scan-button" class="scan-cancel" type="button" hidden>Cancel</button>
         </div>
         <div id="file-list" class="file-list" role="list">
           <div class="empty-state welcome-state">

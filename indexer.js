@@ -1,26 +1,44 @@
-// Each visit inspects one directory surface only. Child directories are not
-// traversed until the user opens them.
-export const FILE_METADATA_CONCURRENCY = 4;
-export const DEFAULT_DIRECTORY_RECONCILE_COOLDOWN_MS = 5 * 60 * 1000;
+const DEFAULT_BATCH_SIZE = 200;
 
-export function shouldReconcileDirectory(
-  metadata,
-  now = Date.now(),
-  cooldownMs = DEFAULT_DIRECTORY_RECONCILE_COOLDOWN_MS
-) {
-  if (!metadata?.complete) return true;
-  const lastScannedAt = metadata.lastScannedAt;
-  if (!Number.isFinite(lastScannedAt) || lastScannedAt <= 0) return true;
-  const age = now - lastScannedAt;
-  return age < 0 || age >= cooldownMs;
+export const FILE_METADATA_CONCURRENCY = 3;
+export const DIRECTORY_SCAN_MAX_AGE_MS = 5 * 60 * 1000;
+export const FILE_METADATA_MAX_AGE_MS = 5 * 60 * 1000;
+export const VISIBLE_METADATA_HYDRATION_LIMIT = 18;
+
+export function metadataNeedsHydration(record, now = Date.now(), maxAgeMs = FILE_METADATA_MAX_AGE_MS) {
+  if (!record || record.kind !== 'file') return false;
+  const checkedAt = record.metadataCheckedAt;
+  return !Number.isFinite(checkedAt) || checkedAt <= 0 || now - checkedAt >= maxAgeMs;
 }
 
-function sameFileMetadata(previous, next) {
-  return previous
-    && previous.kind === 'file'
-    && previous.size === next.size
-    && previous.modified === next.modified
-    && (previous.type || '') === (next.type || '');
+function parentPath(path) {
+  const slash = path.lastIndexOf('/');
+  return slash < 0 ? '' : path.slice(0, slash);
+}
+
+/**
+ * Resolve a directory path using the cached directory handles when available.
+ * This avoids re-walking every ancestor from the root when the user opens a
+ * directory that already has a live FileSystemDirectoryHandle in the index.
+ * Set useCachedHandles=false to force a fresh lookup from the root handle.
+ */
+export async function resolveDirectoryHandle(rootHandle, relativePath = '', cachedRecords = [], { useCachedHandles = true } = {}) {
+  if (!rootHandle) throw new TypeError('A root directory handle is required.');
+  const parts = String(relativePath).split('/').filter(Boolean);
+  if (!parts.length) return rootHandle;
+
+  const cachedByPath = useCachedHandles
+    ? new Map(cachedRecords.filter((record) => record.kind === 'directory' && record.handle).map((record) => [record.path, record.handle]))
+    : null;
+
+  let current = rootHandle;
+  let path = '';
+  for (const part of parts) {
+    path = path ? `${path}/${part}` : part;
+    const cachedHandle = cachedByPath?.get(path);
+    current = cachedHandle || await current.getDirectoryHandle(part);
+  }
+  return current;
 }
 
 async function sameEntry(handle, previousHandle) {
@@ -32,163 +50,92 @@ async function sameEntry(handle, previousHandle) {
 }
 
 /**
- * Discover and reconcile only the immediate children of one directory.
- *
- * `relativePath` is the directory's path relative to the selected root.
- * Returned records contain lightweight metadata and FileSystem handles only;
- * nested directory handles are recorded but never enumerated here.
+ * Discover only the immediate children of one directory. This is the only
+ * discovery path used by normal browsing and entire-folder search. It never
+ * calls getFile(), so file bytes and detailed metadata are not read here.
  */
-export async function indexDirectorySurface(
-  directoryHandle,
-  relativePath = '',
-  cachedRecords = [],
-  options = {}
-) {
-  const {
-    onProgress = () => {},
-    concurrency = FILE_METADATA_CONCURRENCY
-  } = options;
-
-  if (!directoryHandle || directoryHandle.kind !== 'directory') {
-    throw new TypeError('A directory handle is required to index a directory surface.');
-  }
-
-  const cachedByPath = new Map(cachedRecords.map((record) => [record.path, record]));
-  const recordsByPath = new Map();
+export async function indexDirectorySurface(directoryHandle, relativePath = '', cachedRecords = [], options = {}) {
+  const { onBatch = async () => {}, onProgress = () => {}, batchSize = DEFAULT_BATCH_SIZE } = options;
+  const cachedDirect = cachedRecords.filter((record) => parentPath(record.path) === relativePath);
+  const previousByPath = new Map(cachedDirect.map((record) => [record.path, record]));
+  const directRecords = [];
+  const pendingWrites = [];
+  const allChangedRecords = [];
   const seenPaths = new Set();
-  const changedRecords = [];
   const deletedPaths = [];
-  const subtreeDeletes = [];
-  const fileTasks = new Set();
-  let taskError = null;
-  let skippedFiles = 0;
+  const replacedDirectoryRoots = new Set();
   let visited = 0;
   let reused = 0;
 
-  const limit = Math.max(
-    1,
-    Math.min(16, Number.isFinite(concurrency) ? Math.floor(concurrency) : FILE_METADATA_CONCURRENCY)
-  );
-
-  async function scheduleFile(task) {
-    while (fileTasks.size >= limit) {
-      await Promise.race(fileTasks);
-      if (taskError) throw taskError;
+  const flush = async () => {
+    while (pendingWrites.length) {
+      const batch = pendingWrites.splice(0, batchSize);
+      await onBatch(batch);
     }
-
-    let wrapped;
-    wrapped = (async () => {
-      try {
-        await task();
-      } catch (error) {
-        taskError ||= error;
-      } finally {
-        fileTasks.delete(wrapped);
-      }
-    })();
-    fileTasks.add(wrapped);
-  }
-
-  let directoryReadError = null;
-  try {
-    for await (const [name, handle] of directoryHandle.entries()) {
-      const path = relativePath ? `${relativePath}/${name}` : name;
-      const previous = cachedByPath.get(path);
-      seenPaths.add(path);
-      visited++;
-
-      if (handle.kind === 'directory') {
-        const sameDirectory = previous?.kind === 'directory'
-          && await sameEntry(handle, previous.handle);
-
-        if (previous && !sameDirectory) {
-          // The directory at this path was replaced or changed type. Its
-          // cached descendants cannot safely be associated with the new handle.
-          subtreeDeletes.push({ path, includeSelf: false });
-        }
-
-        const record = sameDirectory
-          ? { ...previous, handle }
-          : { name, path, kind: 'directory', size: null, modified: null, type: '', handle };
-
-        recordsByPath.set(path, record);
-        if (sameDirectory) reused++;
-        else changedRecords.push(record);
-      } else {
-        await scheduleFile(async () => {
-          let file;
-          try {
-            file = await handle.getFile();
-          } catch (error) {
-            skippedFiles++;
-            if (previous?.kind === 'directory') {
-              subtreeDeletes.push({ path, includeSelf: false });
-            }
-
-            // Preserve a prior record on a transient per-file read failure. For
-            // a new entry, keep a name-only row so the directory surface still
-            // reflects the item returned by the directory iterator.
-            const fallback = previous?.kind === 'file'
-              ? { ...previous, handle }
-              : { name, path, kind: 'file', size: null, modified: null, type: '', handle };
-            recordsByPath.set(path, fallback);
-            if (!previous || previous.kind !== 'file') changedRecords.push(fallback);
-            console.debug(`PocketFiles retained limited metadata for ${path}:`, error);
-            return;
-          }
-
-          const next = {
-            name,
-            path,
-            kind: 'file',
-            size: file.size,
-            modified: file.lastModified,
-            type: file.type || '',
-            handle
-          };
-          const unchanged = sameFileMetadata(previous, next)
-            && await sameEntry(handle, previous.handle);
-
-          if (previous?.kind === 'directory') {
-            subtreeDeletes.push({ path, includeSelf: false });
-          }
-
-          const record = unchanged ? { ...previous, handle } : next;
-          recordsByPath.set(path, record);
-          if (unchanged) reused++;
-          else changedRecords.push(record);
-        });
-      }
-
-      if (visited % 100 === 0) onProgress(visited);
-    }
-  } catch (error) {
-    directoryReadError = error;
-  }
-
-  // Finish already-started metadata reads before returning or rejecting. A
-  // failed directory iterator must never turn a partial listing into deletions.
-  if (fileTasks.size) await Promise.all([...fileTasks]);
-  if (taskError) throw taskError;
-  if (directoryReadError) throw directoryReadError;
-
-  for (const [path, previous] of cachedByPath) {
-    if (seenPaths.has(path)) continue;
-    deletedPaths.push(path);
-    if (previous.kind === 'directory') subtreeDeletes.push({ path, includeSelf: true });
-  }
-
-  onProgress(visited);
-
-  return {
-    directoryPath: relativePath,
-    records: [...recordsByPath.values()],
-    changedRecords,
-    deletedPaths,
-    subtreeDeletes,
-    visited,
-    reused,
-    skippedFiles,
-    complete: skippedFiles === 0
   };
+  const queueWrite = (record) => {
+    pendingWrites.push(record);
+    allChangedRecords.push(record);
+  };
+
+  for await (const [name, handle] of directoryHandle.entries()) {
+    const path = relativePath ? `${relativePath}/${name}` : name;
+    const previous = previousByPath.get(path);
+    const base = { name, path, kind: handle.kind, handle };
+    seenPaths.add(path);
+    visited++;
+
+    if (handle.kind === 'directory') {
+      let record;
+      if (previous?.kind === 'directory' && await sameEntry(handle, previous.handle)) {
+        record = { ...previous, ...base, directoryScannedAt: previous.directoryScannedAt || 0 };
+        reused++;
+      } else {
+        if (previous?.kind === 'directory') replacedDirectoryRoots.add(path);
+        record = { ...base, size: null, modified: null, type: '', directoryScannedAt: 0 };
+        queueWrite(record);
+      }
+      directRecords.push(record);
+    } else {
+      let record;
+      if (previous?.kind === 'file' && await sameEntry(handle, previous.handle)) {
+        // Keep existing display values, but refresh them lazily when a visible
+        // row is next hydrated after this directory surface has been checked.
+        record = { ...previous, ...base, metadataCheckedAt: 0 };
+        reused++;
+        if (previous.metadataCheckedAt !== 0) queueWrite(record);
+      } else {
+        if (previous?.kind === 'directory') replacedDirectoryRoots.add(path);
+        record = { ...base, size: null, modified: null, type: '', metadataCheckedAt: 0 };
+        queueWrite(record);
+      }
+      directRecords.push(record);
+    }
+
+    if (visited % 250 === 0) onProgress(visited);
+  }
+
+  // Removed direct child directories and replaced directory handles invalidate
+  // their previously cached descendants. Unreadable directories throw before
+  // this point, so cached descendants remain intact on permission failures.
+  for (const previous of cachedDirect) {
+    if (!seenPaths.has(previous.path) && previous.kind === 'directory') {
+      replacedDirectoryRoots.add(previous.path);
+    }
+    if (!seenPaths.has(previous.path)) deletedPaths.push(previous.path);
+  }
+
+  const isRemovedSubtreePath = (path) => [...replacedDirectoryRoots].some((root) => path.startsWith(`${root}/`));
+  for (const record of cachedRecords) {
+    if (isRemovedSubtreePath(record.path) && !deletedPaths.includes(record.path)) deletedPaths.push(record.path);
+  }
+
+  await flush();
+
+  const directPathSet = new Set(cachedDirect.map((record) => record.path));
+  const deletedPathSet = new Set(deletedPaths);
+  const records = cachedRecords.filter((record) => !directPathSet.has(record.path) && !deletedPathSet.has(record.path));
+  records.push(...directRecords);
+
+  return { records, directRecords, changedRecords: allChangedRecords, deletedPaths, visited, reused };
 }

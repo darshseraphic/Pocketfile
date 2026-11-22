@@ -13,6 +13,12 @@ This guide covers the current PocketFiles extension in the project root. The fol
 
 The included `sample-files/` folder is available for a first test. PocketFiles asks for read/write access because it can add files and extract ZIP archives into the connected folder.
 
+## Browse, search, and select
+
+The search-scope button below the search field cycles between **Discover** and **Entire folder** each time you tap it. **Discover** searches entries PocketFiles already knows about. **Entire folder** discovers nested directories when you submit a search.
+
+Click a folder to open it or a file to preview it. To start multi-selection, use the checkbox beside an item. Once at least one item is selected, clicking a file or folder row selects or deselects that item instead of opening the folder or previewing the file. The checkbox to the left of the selection count selects or clears every item currently shown. In **All files** view, that means the direct files and folders in the current folder. Select **Clear selection** to leave selection mode and restore normal open/preview behavior.
+
 ## Install the Desktop Bridge
 
 The Desktop Bridge is optional. Install it only when you need to use **Copy** to paste files into Finder, File Explorer, or another file manager. ZIP and Save do not require it.
@@ -62,11 +68,8 @@ The bridge creates temporary copies in the operating system's `PocketFilesClipbo
 ## Troubleshooting
 
 - **Copy says the Desktop Bridge is missing:** Check that the installer used the current extension ID and the correct browser. Run it again if the extension ID or install location changed, then reload PocketFiles.
-
-- **A nested folder looks empty the first time you open it:** PocketFiles discovers only the current directory's immediate contents. Opening a nested folder triggers discovery of that folder; its own subfolders are not scanned until you open them.
-- **Search does not find a file in a folder you have never opened:** Search covers the locally discovered catalogue. Navigate into that folder once to add its contents to the searchable index.
-- **The folder needs permission after a browser restart:** PocketFiles can still show the saved metadata catalogue. Select **Reconnect folder** to grant access to the previously selected folder. You do not normally need to select the folder again. If the current directory was checked successfully within the last five minutes, its cached contents are reused; reopening it after that cooldown checks it again. Select **Refresh** to check that directory immediately. If the saved handle is no longer valid, use **Change folder** to choose it again.
-- **A file changed outside PocketFiles but is not listed yet:** Open its containing folder and select **Refresh** to check that directory immediately. Each directory has its own five-minute reuse window; the extension checks it again when the user reopens it after that window or selects Refresh.
+- **The folder needs permission after a browser restart:** PocketFiles can still show the saved metadata catalogue. Select **Reconnect folder** to grant access to the previously selected folder. You do not normally need to select the folder again. If the current directory was scanned less than five minutes ago, its cached entries are reused; select **Refresh** to check immediately. If the saved handle is no longer valid, use **Change folder** to choose it again.
+- **A file changed outside PocketFiles but is not listed yet:** Select **Refresh** to force an immediate scan of the current directory. Directory surfaces are cached for five minutes.
 - **The folder is unavailable:** Reconnect it and grant read/write permission again.
 - **Python is not found:** Install Python 3 and enable the option to add it to `PATH`, then reopen PowerShell or Terminal.
 - **macOS Copy fails:** Install Xcode Command Line Tools if `swift` is unavailable.
