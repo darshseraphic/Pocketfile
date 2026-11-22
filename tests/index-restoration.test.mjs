@@ -20,13 +20,14 @@ test('startup restores the saved handle without prompting for permission', () =>
   assert.doesNotMatch(restore, /requestPermission/);
 });
 
-test('indexRoot hydrates persisted records before querying filesystem permission', () => {
+test('indexRoot restores only the first cached directory page before querying permission', () => {
   const indexRoot = section('  async function indexRoot({ force = false } = {}) {', '\n  async function refreshIndex()');
-  const hydrate = indexRoot.indexOf('await getIndexRecords(rootId)');
-  const visible = indexRoot.indexOf('rebuildRecordMap(cachedRecords');
+  const hydrate = indexRoot.indexOf('await loadCurrentDirectoryPage({ reset: true, quiet: true })');
+  const visible = indexRoot.indexOf('render()', hydrate);
   const permissionCheck = indexRoot.indexOf('rootHandle.queryPermission');
   assert.ok(hydrate >= 0 && visible > hydrate && permissionCheck > visible,
-    'cached records must be loaded and made visible before permission is queried');
+    'the first cached page must be loaded and displayed before permission is queried');
+  assert.doesNotMatch(indexRoot, /getIndexRecords\(rootId\)/, 'startup must not retrieve the full root catalogue');
   assert.match(indexRoot, /setFolderActionLabel\('Reconnect folder'\)/);
   assert.match(indexRoot, /Reconnect to discover more/);
 });
@@ -69,7 +70,9 @@ test('connection progress is exposed as an accessible live status', async () => 
 test('normal browsing scans only one directory surface and caches it for five minutes', () => {
   const surface = section('  async function loadDirectorySurface(', '\n  async function hydrateVisibleMetadata(');
   assert.match(source, /DIRECTORY_SCAN_MAX_AGE_MS/);
-  assert.match(source, /indexDirectorySurface/);
+  assert.match(source, /scanDirectorySurfaceBatched/);
+  assert.match(source, /getIndexRecordsPage/);
+  assert.match(source, /loadMoreDirectoryPage/);
   assert.match(surface, /directoryScannedAt/);
   assert.match(surface, /Date\.now\(\) - scannedAt < DIRECTORY_SCAN_MAX_AGE_MS/);
 });
@@ -97,7 +100,9 @@ test('entire-folder traversal can be cancelled and preserves successful surfaces
   assert.match(source, /cancelEntireFolderScan\(\)/);
   assert.match(scan, /state\.fullFolderScanCancelled/);
   assert.match(scan, /Partial scan saved/);
-  assert.match(scan, /entireFolderScannedAt: Date\.now\(\)/);
+  assert.match(scan, /const completedAt = Date\.now\(\)/);
+  assert.match(scan, /entireFolderScannedAt: completedAt/);
+  assert.match(scan, /rootDirectoryScannedAt: 0/);
 });
 
 test('visible metadata hydration is lazy and bounded', () => {
@@ -109,14 +114,16 @@ test('visible metadata hydration is lazy and bounded', () => {
   assert.match(hydrate, /putIndexRecords/);
 });
 
-test('search worker indexing is lazy and starts from the current catalogue on first search', () => {
+test('search worker indexing is lazy and restores the catalogue from bounded IndexedDB chunks', () => {
   const indexRoot = section('  async function indexRoot(', '\n  async function refreshIndex()');
   const queueSearch = section('  function queueSearch(query) {', '\n  function clearDragFileCache()');
-  const resetSearch = section('  function resetSearchIndex(', '\n  function updateSearchIndex(');
+  const workerRestore = section('  async function ensureSearchWorkerIndexed(', '\n  function resetSearchIndex(');
   assert.doesNotMatch(indexRoot, /ensureSearchWorker|type: 'index'/);
-  assert.match(resetSearch, /if \(!state\.searchWorker\) return/);
-  assert.match(queueSearch, /if \(!state\.searchWorkerIndexed\)/);
-  assert.match(queueSearch, /type: 'index', records: state\.records\.map\(workerRecord\)/);
+  assert.match(workerRestore, /getIndexRecordsChunk\(rootId, afterPath, 500\)/);
+  assert.match(workerRestore, /postSearchWorkerTask\(worker, 'index-start'\)/);
+  assert.match(workerRestore, /postSearchWorkerTask\(worker, 'index-batch'/);
+  assert.match(workerRestore, /postSearchWorkerTask\(worker, 'index-finish'\)/);
+  assert.match(queueSearch, /ensureSearchWorkerIndexed\(worker\)/);
 });
 
 test('catalogue records do not retain File objects and drag preparation uses a bounded cache', async () => {
@@ -137,4 +144,36 @@ test('opening a folder uses its selected directory handle and retries with a fre
   assert.match(openFolder, /resolveCurrentDirectory\(\{ useCachedHandles: false \}\)/);
   assert.match(openFolder, /loadDirectorySurface\(\{ force: true \}\)/);
   assert.match(clickHandler, /await openDirectoryRecord\(record\)/);
+});
+
+test('directory page requests use generation tokens to ignore stale responses after navigation', () => {
+  const paging = section('  async function loadCurrentDirectoryPage(', '\n  async function loadMoreDirectoryPage(');
+  assert.match(paging, /state\.directoryPageRequestId/);
+  assert.match(paging, /requestId !== state\.directoryPageRequestId/);
+  assert.match(paging, /state\.currentPath\.join/);
+});
+
+test('full-folder scans avoid per-batch search worker updates and rebuild once', () => {
+  const persist = section('  async function persistDirectorySurfaceUnlocked(', '\n  // Serialize scans for the same root/directory.');
+  const scan = section('  async function discoverEntireFolder() {', '\n  async function indexRoot(');
+  assert.match(persist, /if \(!fullScan\) updateSearchIndex\(changedRecords, \[\]\)/);
+  assert.match(scan, /state\.searchWorkerIndexed = false/);
+  assert.match(scan, /entireFolderScannedAt: completedAt/);
+});
+
+
+test('normal browsing and Entire folder discovery serialize scans of the same directory', () => {
+  const lock = section('  async function persistDirectorySurface(handle, path, options = {}) {', '\n  async function loadDirectorySurface(');
+  assert.match(source, /directorySurfaceLocks: new Map\(\)/);
+  assert.match(lock, /const lockKey = `\$\{rootId\}\\u0000\$\{path\}`/);
+  assert.match(lock, /if \(previous\) await previous/);
+  assert.match(lock, /release\(\)/);
+});
+
+test('full-folder scan throttles progress updates and avoids per-directory metadata writes', () => {
+  const persist = section('  async function persistDirectorySurfaceUnlocked(', '\n  // Serialize scans for the same root/directory.');
+  const scan = section('  async function discoverEntireFolder() {', '\n  async function indexRoot(');
+  assert.match(persist, /if \(!fullScan\) \{/);
+  assert.match(scan, /progressNow - lastProgressAt >= 300/);
+  assert.match(scan, /await setIndexMetadata\(rootId, \{ \.\.\.metadata, entireFolderScannedAt: 0/);
 });

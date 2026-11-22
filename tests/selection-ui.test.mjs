@@ -61,7 +61,9 @@ test('selection toolbar exposes a master checkbox beside the selected count', ()
   assert.match(htmlSource, /id="select-visible-checkbox" class="file-select" type="checkbox"/);
   assert.match(htmlSource, /id="selection-count"/);
   assert.match(sidepanelSource, /summarizeVisibleSelection\(records, state\.selected\)/);
-  assert.match(sidepanelSource, /updateVisibleSelection\(state\.selected, state\.visibleRecords, event\.currentTarget\.checked\)/);
+  assert.match(sidepanelSource, /getIndexPathsForDirectory\(state\.rootId, state\.currentPath\.join\('\/'\)\)/);
+  assert.match(sidepanelSource, /if \(checked\) for \(const path of paths\) state\.selected\.add\(path\)/);
+  assert.match(sidepanelSource, /state\.selected = updateVisibleSelection\(state\.selected, state\.visibleRecords, checked\)/);
   assert.match(sidepanelSource, /\$\('#select-visible-checkbox'\)\.addEventListener\('change', handleSelectVisibleChange\)/);
 });
 

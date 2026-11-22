@@ -139,3 +139,115 @@ export async function indexDirectorySurface(directoryHandle, relativePath = '', 
 
   return { records, directRecords, changedRecords: allChangedRecords, deletedPaths, visited, reused };
 }
+
+/**
+ * Stream one directory surface into bounded batches. Unlike the compatibility
+ * helper above, this function never builds a root-wide in-memory catalogue and
+ * asks IndexedDB only for the previous versions of paths in the current batch.
+ *
+ * `onBatch(records, changedRecords, childDirectories)` must persist the batch.
+ * `onComplete(scanId, replacedDirectoryPaths)` runs only after a full scan and
+ * is the safe point to remove records that were not seen in this scan.
+ */
+export async function scanDirectorySurfaceBatched(directoryHandle, relativePath = '', options = {}) {
+  const {
+    getCachedRecords = async () => [],
+    onBatch = async () => {},
+    onProgress = () => {},
+    onComplete = async () => [],
+    shouldCancel = () => false,
+    batchSize = DEFAULT_BATCH_SIZE,
+    progressInterval = 250,
+    scanId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  } = options;
+
+  const pending = [];
+  const replacedDirectoryPaths = new Set();
+  let visited = 0;
+  let reused = 0;
+  let batches = 0;
+  let cancelled = false;
+
+  const flush = async () => {
+    if (!pending.length) return;
+    const entries = pending.splice(0, pending.length);
+    const previousRows = await getCachedRecords(entries.map((entry) => entry.path));
+    const previousByPath = new Map(previousRows.map((record) => [record.path, record]));
+    const records = [];
+    const changedRecords = [];
+    const childDirectories = [];
+
+    for (const entry of entries) {
+      const previous = previousByPath.get(entry.path);
+      const base = {
+        name: entry.name,
+        path: entry.path,
+        kind: entry.handle.kind,
+        handle: entry.handle
+      };
+      let record;
+
+      if (previous?.kind === entry.handle.kind && await sameEntry(entry.handle, previous.handle)) {
+        record = { ...previous, ...base, lastSeenScanId: scanId };
+        reused++;
+        if (record.kind === 'file') record.metadataCheckedAt = 0;
+      } else {
+        if (previous?.kind === 'directory') replacedDirectoryPaths.add(entry.path);
+        record = {
+          ...base,
+          size: null,
+          modified: null,
+          type: '',
+          metadataCheckedAt: 0,
+          directoryScannedAt: 0,
+          lastSeenScanId: scanId
+        };
+        changedRecords.push(record);
+      }
+
+      records.push(record);
+      if (record.kind === 'directory') childDirectories.push(record);
+    }
+
+    await onBatch(records, changedRecords, childDirectories);
+    batches++;
+    // Explicitly yield between IndexedDB batches so painting, input and cancel
+    // events can run during very large directory enumerations.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+
+  for await (const [name, handle] of directoryHandle.entries()) {
+    if (shouldCancel()) {
+      cancelled = true;
+      break;
+    }
+    const path = relativePath ? `${relativePath}/${name}` : name;
+    pending.push({ name, path, handle });
+    visited++;
+
+    if (pending.length >= batchSize) await flush();
+    if (visited % progressInterval === 0) onProgress(visited);
+  }
+
+  if (!cancelled && pending.length) await flush();
+  if (!cancelled && shouldCancel()) cancelled = true;
+
+  let removedDirectoryPaths = [];
+  let deletedPaths = [];
+  if (!cancelled) {
+    const cleanup = await onComplete(scanId, [...replacedDirectoryPaths]);
+    removedDirectoryPaths = cleanup?.removedDirectoryPaths || [];
+    deletedPaths = cleanup?.deletedPaths || [];
+  }
+
+  return {
+    scanId,
+    visited,
+    reused,
+    batches,
+    cancelled,
+    deletedPaths,
+    removedDirectoryPaths,
+    replacedDirectoryPaths: [...replacedDirectoryPaths]
+  };
+}

@@ -86,7 +86,36 @@ self.addEventListener('message', (event) => {
     return;
   }
 
+  // Progressive index construction. The caller streams bounded batches from
+  // IndexedDB; each message is a separate worker task, allowing the worker to
+  // service newer messages between batches rather than receiving one huge list.
+  if (message.type === 'index-start') {
+    documents.clear();
+    trigramPaths.clear();
+    self.postMessage({ type: 'index-started', id: message.id, count: 0 });
+    return;
+  }
+
+  if (message.type === 'index-batch') {
+    for (const record of message.records || []) addDocument(record);
+    self.postMessage({ type: 'index-batch-done', id: message.id, count: documents.size });
+    return;
+  }
+
+  if (message.type === 'index-finish') {
+    self.postMessage({ type: 'indexed', id: message.id, count: documents.size });
+    return;
+  }
+
   if (message.type === 'update') {
+    for (const prefix of message.removePrefixes || []) {
+      const root = `${prefix}/`;
+      // Map iterators remain valid while the current key is deleted, so avoid
+      // allocating a full copy of the catalogue for each removed subtree.
+      for (const path of documents.keys()) {
+        if (path.startsWith(root)) removeDocument(path);
+      }
+    }
     for (const path of message.remove || []) removeDocument(path);
     for (const record of message.upsert || []) addDocument(record);
     self.postMessage({ type: 'updated', id: message.id, count: documents.size });

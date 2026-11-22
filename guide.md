@@ -17,6 +17,8 @@ The included `sample-files/` folder is available for a first test. PocketFiles a
 
 The search-scope button below the search field cycles between **Discover** and **Entire folder** each time you tap it. **Discover** searches entries PocketFiles already knows about. **Entire folder** discovers nested directories when you submit a search.
 
+The file list is progressively restored from the local index. PocketFiles loads the first 100 entries in the open directory and fetches further 100-entry pages as you scroll. It does not load the full catalogue into the side panel at startup. Newly discovered directory entries are saved in batches of up to 200.
+
 Click a folder to open it or a file to preview it. To start multi-selection, use the checkbox beside an item. Once at least one item is selected, clicking a file or folder row selects or deselects that item instead of opening the folder or previewing the file. The checkbox to the left of the selection count selects or clears every item currently shown. In **All files** view, that means the direct files and folders in the current folder. Select **Clear selection** to leave selection mode and restore normal open/preview behavior.
 
 ## Install the Desktop Bridge

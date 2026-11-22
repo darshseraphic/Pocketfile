@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { buildDirectoryChildrenIndex, calculateVirtualWindow } from '../list-utils.js';
+import { spawnSync } from 'node:child_process';
+import { buildDirectoryChildrenIndex, calculateVirtualWindow, mergeRecordPage, shouldLoadNextPage } from '../list-utils.js';
 
 const sidepanelSource = await readFile(new URL('../sidepanel.js', import.meta.url), 'utf8');
 const cssSource = await readFile(new URL('../sidepanel.css', import.meta.url), 'utf8');
@@ -92,10 +93,30 @@ test('virtual window safely handles an empty catalogue and short final rows', ()
   assert.ok(lastRow.startIndex < lastRow.endIndex);
 });
 
-test('side panel uses the parent index and does not filter the full catalogue for folder navigation', () => {
-  assert.match(sidepanelSource, /buildDirectoryChildrenIndex\(state\.records\)/);
-  assert.match(sidepanelSource, /state\.directoryChildren\.get\(currentKey\) \|\| \[\]/);
-  assert.doesNotMatch(sidepanelSource, /state\.records\.filter\(\(record\) => parentPath\(record\.path\) === currentKey\)/);
+test('side panel pages one directory from IndexedDB instead of loading the root catalogue', () => {
+  assert.match(sidepanelSource, /getIndexRecordsPage\(rootId, path/);
+  assert.match(sidepanelSource, /directoryPageSize: 100/);
+  assert.match(sidepanelSource, /loadMoreDirectoryPage\(\)/);
+  assert.match(sidepanelSource, /await loadCurrentDirectoryPage\(\{ reset: true, quiet: true \}\)/);
+  assert.doesNotMatch(sidepanelSource, /getIndexRecords\(rootId\)/);
+});
+
+test('page merging deduplicates paths while preserving deterministic directory-first order', () => {
+  const first = [
+    { path: 'Folder', name: 'Folder', kind: 'directory' },
+    { path: 'a.txt', name: 'a.txt', kind: 'file' }
+  ];
+  const merged = mergeRecordPage(first, [
+    { path: 'b.txt', name: 'b.txt', kind: 'file' },
+    { path: 'a.txt', name: 'a.txt', kind: 'file', size: 12 }
+  ]);
+  assert.deepEqual(merged.map((record) => record.path), ['Folder', 'a.txt', 'b.txt']);
+  assert.equal(merged.find((record) => record.path === 'a.txt').size, 12);
+});
+
+test('infinite paging trigger responds near the loaded tail', () => {
+  assert.equal(shouldLoadNextPage({ scrollTop: 700, clientHeight: 300, scrollHeight: 1100, threshold: 200 }), true);
+  assert.equal(shouldLoadNextPage({ scrollTop: 100, clientHeight: 300, scrollHeight: 1100, threshold: 200 }), false);
 });
 
 test('file rows are virtualized and use list position metadata for assistive technology', () => {
@@ -115,4 +136,23 @@ test('file row and breadcrumb interactions use delegated container listeners', (
   assert.match(sidepanelSource, /fileList\.addEventListener\('dragstart', handleFileListDragStart\)/);
   assert.match(sidepanelSource, /\$\('#breadcrumbs'\)\.addEventListener\('click', handleBreadcrumbClick\)/);
   assert.doesNotMatch(sidepanelSource, /row\.addEventListener\(/);
+});
+
+
+test('side panel parses as an ES module so its controls can initialize', () => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '--check'], {
+    input: sidepanelSource,
+    encoding: 'utf8'
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+});
+
+test('dragstart handler stays synchronous and uses the paged record cache', () => {
+  const start = sidepanelSource.indexOf('function handleFileListDragStart(event) {');
+  const end = sidepanelSource.indexOf('\n  function handleBreadcrumbClick', start);
+  assert.ok(start >= 0 && end > start, 'dragstart handler should be present');
+  const handler = sidepanelSource.slice(start, end);
+  assert.doesNotMatch(handler, /\bawait\b/);
+  assert.match(handler, /state\.recordMap\.get\(path\)/);
+  assert.match(handler, /event\.preventDefault\(\)/);
 });

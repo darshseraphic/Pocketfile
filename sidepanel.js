@@ -1,15 +1,21 @@
 import {
-  deleteIndexRecords,
   deleteIndexRoot,
   getIndexMetadata,
-  getIndexRecords,
+  getIndexRecord,
+  getIndexRecordsByPaths,
+  getIndexRecordsPage,
+  getIndexRecordsChunk,
+  getIndexPathsForDirectory,
+  countIndexRecords,
+  deleteUnseenDirectoryRecords,
+  deleteIndexSubtree,
   getStoredHandle,
   putIndexRecords,
   setIndexMetadata,
   setStoredHandle
 } from './index-db.js';
-import { DIRECTORY_SCAN_MAX_AGE_MS, FILE_METADATA_CONCURRENCY, VISIBLE_METADATA_HYDRATION_LIMIT, indexDirectorySurface, metadataNeedsHydration, resolveDirectoryHandle } from './indexer.js';
-import { buildDirectoryChildrenIndex, calculateVirtualWindow } from './list-utils.js';
+import { DIRECTORY_SCAN_MAX_AGE_MS, FILE_METADATA_CONCURRENCY, VISIBLE_METADATA_HYDRATION_LIMIT, metadataNeedsHydration, resolveDirectoryHandle, scanDirectorySurfaceBatched } from './indexer.js';
+import { calculateVirtualWindow, mergeRecordPage, shouldLoadNextPage } from './list-utils.js';
 import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection } from './selection-utils.js';
 
 (() => {
@@ -21,7 +27,6 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     currentPath: [],
     records: [],
     recordMap: new Map(),
-    directoryChildren: new Map(),
     visibleRecords: [],
     lastRenderContext: null,
     virtualContent: null,
@@ -33,6 +38,8 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     indexingPromise: null,
     indexingRootId: null,
     directoryScanPromises: new Map(),
+    activeDirectoryScans: new Set(),
+    directorySurfaceLocks: new Map(),
     metadataHydrationInFlight: new Set(),
     fullFolderScanPromise: null,
     fullFolderScanCancelled: false,
@@ -42,11 +49,26 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     dragFileCacheVersion: 0,
     searchWorker: null,
     searchWorkerIndexed: false,
+    searchWorkerRootId: null,
+    searchWorkerIndexingPromise: null,
+    searchWorkerMessageId: 0,
+    searchWorkerPending: new Map(),
     searchRequestId: 0,
     searchQuery: '',
     searchScope: 'discovered',
     searchResultQuery: null,
     searchResults: [],
+    searchResultPaths: [],
+    searchResultOffset: 0,
+    searchResultLoading: false,
+    searchResultRequestId: 0,
+    directoryPageRequestId: 0,
+    directoryPagePath: null,
+    directoryPageCursor: null,
+    directoryHasMore: false,
+    directoryPageLoading: false,
+    directoryPageSize: 100,
+    specialViewRecords: [],
     searchDebounceTimer: null,
     selected: new Set(),
     favorites: new Set(),
@@ -244,7 +266,12 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
         $('#cancel-scan-button').disabled = false;
         state.records = [];
         state.recordMap.clear();
-        state.directoryChildren.clear();
+        state.directoryPageCursor = null;
+        state.directoryHasMore = false;
+        state.searchResultPaths = [];
+        state.searchResultOffset = 0;
+        state.specialViewRecords = [];
+        resetSearchIndex();
         state.directoryScanPromises.clear();
         state.metadataHydrationInFlight.clear();
         state.visibleRecords = [];
@@ -381,13 +408,42 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
   }
 
   function sortRecords(records) {
-    return records.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name));
+    const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
+    return records.sort((a, b) =>
+      Number(b.kind === 'directory') - Number(a.kind === 'directory') ||
+      compareText(String(a.name || '').toLocaleLowerCase(), String(b.name || '').toLocaleLowerCase()) ||
+      compareText(String(a.path || ''), String(b.path || ''))
+    );
   }
 
-  function rebuildRecordMap(records) {
-    state.records = sortRecords(records);
+  function replaceResidentRecords(records, parent = state.currentPath.join('/')) {
+    state.records = sortRecords([...records]);
     state.recordMap = new Map(state.records.map((record) => [record.path, record]));
-    state.directoryChildren = buildDirectoryChildrenIndex(state.records);
+  }
+
+  function cacheResidentRecords(records) {
+    for (const record of records || []) state.recordMap.set(record.path, record);
+  }
+
+  function workerRecord(record) {
+    return { path: record.path };
+  }
+
+  function nextWorkerMessageId() {
+    state.searchWorkerMessageId += 1;
+    return state.searchWorkerMessageId;
+  }
+
+  function postSearchWorkerTask(worker, type, payload = {}) {
+    const id = nextWorkerMessageId();
+    return new Promise((resolve, reject) => {
+      state.searchWorkerPending.set(id, { resolve, reject });
+      try { worker.postMessage({ type, ...payload, id }); }
+      catch (error) {
+        state.searchWorkerPending.delete(id);
+        reject(error);
+      }
+    });
   }
 
   function ensureSearchWorker() {
@@ -398,10 +454,21 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
       const worker = new Worker(new URL('./search-worker.js', import.meta.url), { type: 'module' });
       worker.addEventListener('message', (event) => {
         const message = event.data || {};
+        if (['index-started', 'index-batch-done', 'indexed', 'updated'].includes(message.type)) {
+          const pending = state.searchWorkerPending.get(message.id);
+          if (pending) {
+            state.searchWorkerPending.delete(message.id);
+            pending.resolve(message);
+          }
+          return;
+        }
         if (message.type !== 'results' || message.id !== state.searchRequestId) return;
-        state.searchResults = (message.paths || []).map((path) => state.recordMap.get(path)).filter(Boolean);
+        state.searchResultPaths = message.paths || [];
+        state.searchResultOffset = 0;
+        state.searchResults = [];
         state.searchResultQuery = state.searchQuery;
-        render();
+        state.searchResultRequestId = message.id;
+        void loadSearchResultPage(true, message.id);
       });
       worker.addEventListener('error', (error) => {
         console.warn('PocketFiles search worker failed; using the local fallback:', error);
@@ -409,11 +476,17 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
         if (state.searchWorker === worker) {
           state.searchWorker = null;
           state.searchWorkerIndexed = false;
+          state.searchWorkerRootId = null;
         }
-        if (state.searchQuery) runSearchFallback(state.searchQuery, state.searchRequestId);
+        for (const [id, pending] of state.searchWorkerPending) {
+          state.searchWorkerPending.delete(id);
+          pending.reject(error instanceof Error ? error : new Error('Search worker failed.'));
+        }
+        if (state.searchQuery) void runSearchFallback(state.searchQuery, state.searchRequestId);
       });
       state.searchWorker = worker;
       state.searchWorkerIndexed = false;
+      state.searchWorkerRootId = null;
       return worker;
     } catch (error) {
       console.warn('PocketFiles could not start its search worker:', error);
@@ -421,36 +494,144 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     }
   }
 
-  function workerRecord(record) {
-    return { path: record.path };
+  async function ensureSearchWorkerIndexed(worker) {
+    if (state.searchWorkerIndexed && state.searchWorkerRootId === state.rootId) return true;
+    if (state.searchWorkerIndexingPromise) return state.searchWorkerIndexingPromise;
+
+    const rootId = state.rootId;
+    const operation = (async () => {
+      await postSearchWorkerTask(worker, 'index-start');
+      let afterPath = null;
+      let total = 0;
+      while (state.rootId === rootId && state.searchWorker === worker) {
+        // A cleared query should not keep rebuilding a large catalogue in the
+        // background. A newer non-empty query can reuse this in-flight build.
+        if (!state.searchQuery) return false;
+        const page = await getIndexRecordsChunk(rootId, afterPath, 500);
+        if (!page.records.length) break;
+        await postSearchWorkerTask(worker, 'index-batch', {
+          records: page.records.map(workerRecord)
+        });
+        total += page.records.length;
+        afterPath = page.nextPath;
+        if (!page.hasMore) break;
+      }
+      if (state.rootId !== rootId || state.searchWorker !== worker || !state.searchQuery) return false;
+      await postSearchWorkerTask(worker, 'index-finish');
+      state.searchWorkerIndexed = true;
+      state.searchWorkerRootId = rootId;
+      console.debug(`PocketFiles search index restored in batches (${total.toLocaleString()} paths).`);
+      return true;
+    })();
+
+    state.searchWorkerIndexingPromise = operation;
+    try { return await operation; }
+    finally {
+      if (state.searchWorkerIndexingPromise === operation) state.searchWorkerIndexingPromise = null;
+    }
   }
 
-  function resetSearchIndex(records = state.records) {
+  function resetSearchIndex() {
     state.searchResults = [];
+    state.searchResultPaths = [];
+    state.searchResultOffset = 0;
     state.searchResultQuery = null;
-    // Keep the worker lazy: rebuilding it is only necessary if the user has
-    // already searched during this side-panel session.
-    if (!state.searchWorker) return;
-    state.searchWorker.postMessage({ type: 'index', records: records.map(workerRecord) });
-    state.searchWorkerIndexed = true;
+    state.specialViewRecords = [];
+    // A root change invalidates the previous worker's entire catalogue.
+    if (state.searchWorker) {
+      try { state.searchWorker.terminate(); } catch (_) {}
+      state.searchWorker = null;
+    }
+    for (const [id, pending] of state.searchWorkerPending) {
+      state.searchWorkerPending.delete(id);
+      pending.reject(new Error('Search index was reset.'));
+    }
+    state.searchWorkerIndexed = false;
+    state.searchWorkerRootId = null;
+    state.searchWorkerIndexingPromise = null;
   }
 
-  function updateSearchIndex(upsert = [], remove = []) {
-    if (!state.searchWorker || !state.searchWorkerIndexed) return;
+  function updateSearchIndex(upsert = [], remove = [], removePrefixes = []) {
+    if (!state.searchWorker || !state.searchWorkerIndexed || state.searchWorkerRootId !== state.rootId) return;
     state.searchWorker.postMessage({
       type: 'update',
       upsert: upsert.map(workerRecord),
-      remove
+      remove,
+      removePrefixes
     });
   }
 
-  function runSearchFallback(query, requestId) {
-    const normalized = query.toLocaleLowerCase();
-    const results = state.records.filter((record) => String(record.path || record.name || '').toLocaleLowerCase().includes(normalized));
+  async function loadSearchResultPage(reset = false, requestId = state.searchRequestId) {
     if (requestId !== state.searchRequestId) return;
-    state.searchResults = results;
-    state.searchResultQuery = query;
-    render();
+    if (state.searchResultLoading) return;
+    if (reset) {
+      state.searchResults = [];
+      state.searchResultOffset = 0;
+    }
+    const start = state.searchResultOffset;
+    if (start >= state.searchResultPaths.length) {
+      state.searchResultQuery = state.searchQuery;
+      state.searchResultRequestId = requestId;
+      render();
+      return;
+    }
+
+    state.searchResultLoading = true;
+    const rootId = state.rootId;
+    const query = state.searchQuery;
+    const paths = state.searchResultPaths.slice(start, start + state.directoryPageSize);
+    try {
+      const records = await getIndexRecordsByPaths(rootId, paths);
+      if (requestId !== state.searchRequestId || rootId !== state.rootId) return;
+      cacheResidentRecords(records);
+      state.searchResults = mergeRecordPage(state.searchResults, records);
+      state.searchResultOffset = start + paths.length;
+      state.searchResultQuery = query;
+      state.searchResultRequestId = requestId;
+      render();
+    } catch (error) {
+      if (requestId === state.searchRequestId) {
+        console.warn('PocketFiles could not load a search result page:', error);
+        toast('Could not load more search results.');
+      }
+    } finally {
+      state.searchResultLoading = false;
+      // A newer query may have received results while this older page request
+      // was still in flight. Start the current query's first page now.
+      if (requestId !== state.searchRequestId &&
+          state.searchResultRequestId === state.searchRequestId &&
+          state.searchResultOffset === 0 && state.searchResultPaths.length) {
+        void loadSearchResultPage(true, state.searchRequestId);
+      }
+    }
+  }
+
+  async function runSearchFallback(query, requestId) {
+    const normalized = query.toLocaleLowerCase();
+    const paths = [];
+    let afterPath = null;
+    try {
+      while (state.rootId && requestId === state.searchRequestId && state.searchQuery) {
+        const page = await getIndexRecordsChunk(state.rootId, afterPath, 500);
+        for (const record of page.records) {
+          if (String(record.path || record.name || '').toLocaleLowerCase().includes(normalized)) paths.push(record.path);
+        }
+        afterPath = page.nextPath;
+        if (!page.hasMore || !page.records.length) break;
+      }
+      if (requestId !== state.searchRequestId || !state.searchQuery) return;
+      state.searchResultPaths = paths;
+      state.searchResultOffset = 0;
+      state.searchResults = [];
+      state.searchResultQuery = query;
+      state.searchResultRequestId = requestId;
+      await loadSearchResultPage(true, requestId);
+    } catch (error) {
+      if (requestId === state.searchRequestId) {
+        console.warn('PocketFiles local search fallback failed:', error);
+        toast('Search could not read the saved index.');
+      }
+    }
   }
 
   function cancelEntireFolderScan() {
@@ -461,7 +642,10 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     state.searchQuery = query;
     const requestId = ++state.searchRequestId;
     state.searchResults = [];
+    state.searchResultPaths = [];
+    state.searchResultOffset = 0;
     state.searchResultQuery = query ? null : '';
+    state.searchResultRequestId = requestId;
     if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
     if (!query) {
       cancelEntireFolderScan();
@@ -470,6 +654,11 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
     state.searchDebounceTimer = setTimeout(async () => {
       const scope = state.searchScope;
+      if (scope !== 'entire' && state.fullFolderScanPromise) {
+        cancelEntireFolderScan();
+        await state.fullFolderScanPromise;
+      }
+      if (requestId !== state.searchRequestId || !state.searchQuery) return;
       if (scope === 'entire') {
         try {
           const scanResult = await discoverEntireFolder();
@@ -487,17 +676,18 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
       const worker = ensureSearchWorker();
       if (!worker) {
-        runSearchFallback(query, requestId);
+        await runSearchFallback(query, requestId);
         return;
       }
 
-      // Build or incrementally update the worker only after the chosen scope
-      // has been discovered. Worker messages remain FIFO.
-      if (!state.searchWorkerIndexed) {
-        worker.postMessage({ type: 'index', records: state.records.map(workerRecord) });
-        state.searchWorkerIndexed = true;
+      try {
+        const indexed = await ensureSearchWorkerIndexed(worker);
+        if (!indexed || requestId !== state.searchRequestId || state.searchWorker !== worker) return;
+        worker.postMessage({ type: 'search', id: requestId, query });
+      } catch (error) {
+        console.warn('PocketFiles could not build the search index:', error);
+        await runSearchFallback(query, requestId);
       }
-      worker.postMessage({ type: 'search', id: requestId, query });
     }, 45);
   }
 
@@ -549,38 +739,191 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     return load;
   }
 
-  async function persistDirectorySurface(handle, path, { fullScan = false, onProgress = null } = {}) {
+  async function loadCurrentDirectoryPage({ reset = false, quiet = false } = {}) {
+    if (!state.rootId) return { records: [], hasMore: false };
+    const path = state.currentPath.join('/');
+    if (!reset && state.directoryPageLoading && state.directoryPagePath === path) {
+      return { records: state.records, hasMore: state.directoryHasMore };
+    }
+
+    const requestId = reset ? ++state.directoryPageRequestId : state.directoryPageRequestId;
     const rootId = state.rootId;
-    if (!rootId || !state.permissionGranted) return null;
-    const summary = await indexDirectorySurface(handle, path, state.records, {
-      onBatch: (batch) => putIndexRecords(rootId, batch),
-      onProgress: (visited) => onProgress?.(visited)
-    });
-    if (state.rootId !== rootId) return null;
-
-    if (summary.deletedPaths.length) await deleteIndexRecords(rootId, summary.deletedPaths);
-    if (state.rootId !== rootId) return null;
-
-    const scannedAt = Date.now();
-    let records = summary.records;
-    if (path) {
-      const directoryRecord = records.find((record) => record.path === path && record.kind === 'directory');
-      if (directoryRecord) {
-        directoryRecord.directoryScannedAt = scannedAt;
-        await putIndexRecords(rootId, [directoryRecord]);
+    if (reset) {
+      state.directoryPageCursor = null;
+      state.directoryHasMore = false;
+      replaceResidentRecords([], path);
+    }
+    state.directoryPageLoading = true;
+    state.directoryPagePath = path;
+    try {
+      const page = await getIndexRecordsPage(rootId, path, {
+        limit: state.directoryPageSize,
+        after: state.directoryPageCursor
+      });
+      if (requestId !== state.directoryPageRequestId || rootId !== state.rootId || state.currentPath.join('/') !== path) return page;
+      if (reset) replaceResidentRecords(page.records, path);
+      else {
+        state.records = mergeRecordPage(state.records, page.records);
+        cacheResidentRecords(page.records);
+      }
+      state.directoryPageCursor = page.nextCursor;
+      state.directoryHasMore = page.hasMore;
+      if (!quiet) render();
+      return page;
+    } finally {
+      if (requestId === state.directoryPageRequestId) {
+        state.directoryPageLoading = false;
+        state.directoryPagePath = null;
       }
     }
-    rebuildRecordMap(records);
-    for (const record of summary.changedRecords) state.dragFileCache.delete(record.path);
-    for (const deletedPath of summary.deletedPaths) state.dragFileCache.delete(deletedPath);
-    updateSearchIndex(summary.changedRecords, summary.deletedPaths);
+  }
 
-    const currentMetadata = await getIndexMetadata(rootId) || {};
-    const metadataUpdate = { ...currentMetadata, schemaVersion: 2 };
-    if (!path) metadataUpdate.rootDirectoryScannedAt = scannedAt;
-    if (!fullScan) metadataUpdate.entireFolderScannedAt = 0;
-    await setIndexMetadata(rootId, metadataUpdate);
-    return summary;
+  async function loadMoreDirectoryPage() {
+    const currentPath = state.currentPath.join('/');
+    if (!state.directoryHasMore || state.directoryPageLoading || $('#search-input').value.trim() || state.view !== 'all') return;
+    const surfaceLockKey = `${state.rootId}\u0000${currentPath}`;
+    if (state.activeDirectoryScans.has(currentPath) || state.directoryScanPromises.has(currentPath) || state.directorySurfaceLocks.has(surfaceLockKey)) return;
+    const requestId = state.directoryPageRequestId;
+    const rootId = state.rootId;
+    state.directoryPageLoading = true;
+    state.directoryPagePath = currentPath;
+    try {
+      const page = await getIndexRecordsPage(rootId, currentPath, {
+        limit: state.directoryPageSize,
+        after: state.directoryPageCursor
+      });
+      if (requestId !== state.directoryPageRequestId || rootId !== state.rootId || state.currentPath.join('/') !== currentPath) return;
+      state.directoryPageCursor = page.nextCursor;
+      state.directoryHasMore = page.hasMore;
+      if (!page.records.length) return;
+      state.records = mergeRecordPage(state.records, page.records);
+      cacheResidentRecords(page.records);
+      render();
+    } catch (error) {
+      console.warn('PocketFiles could not load the next directory page:', error);
+      toast('Could not load more items.');
+    } finally {
+      if (requestId === state.directoryPageRequestId) {
+        state.directoryPageLoading = false;
+        state.directoryPagePath = null;
+      }
+    }
+  }
+
+  async function loadMoreSearchResults() {
+    if (state.searchResultLoading || state.searchResultOffset >= state.searchResultPaths.length) return;
+    await loadSearchResultPage(false);
+  }
+
+  async function persistDirectorySurfaceUnlocked(handle, path, {
+    fullScan = false,
+    onProgress = null,
+    onDiscoveredDirectories = null,
+    onWorkerUpdate = null,
+    shouldCancel = () => false
+  } = {}) {
+    const rootId = state.rootId;
+    if (!rootId || !state.permissionGranted) return null;
+
+    state.activeDirectoryScans.add(path);
+    try {
+      let firstBatchDisplayed = false;
+      const scan = await scanDirectorySurfaceBatched(handle, path, {
+        batchSize: 200,
+        getCachedRecords: (paths) => getIndexRecordsByPaths(rootId, paths),
+        onBatch: async (records, changedRecords, childDirectories) => {
+          if (state.rootId !== rootId) return;
+          if (fullScan) {
+            for (const record of records) {
+              if (record.kind === 'directory') record.directoryScannedAt = 0;
+            }
+          }
+          await putIndexRecords(rootId, records);
+          for (const record of changedRecords) state.dragFileCache.delete(record.path);
+          if (!fullScan) updateSearchIndex(changedRecords, []);
+          else if (changedRecords.length) await onWorkerUpdate?.({ upsert: changedRecords });
+          onDiscoveredDirectories?.(childDirectories);
+
+          // Reveal a cached/first discovered page while a very large surface is
+          // still being enumerated. The final refresh re-anchors paging after the
+          // scan is complete, so no late insertions are skipped by the cursor.
+          if (!firstBatchDisplayed && path === state.currentPath.join('/')) {
+            firstBatchDisplayed = true;
+            await loadCurrentDirectoryPage({ reset: true, quiet: true });
+            render();
+          }
+        },
+        onProgress: (visited) => onProgress?.(visited),
+        shouldCancel: () => state.rootId !== rootId || shouldCancel()
+      });
+
+      if (state.rootId !== rootId || scan.cancelled) return scan;
+
+      const cleanup = await deleteUnseenDirectoryRecords(rootId, path, scan.scanId);
+      const removePrefixes = [...new Set([
+        ...cleanup.removedDirectoryPaths,
+        ...scan.replacedDirectoryPaths
+      ])];
+      for (const directoryPath of removePrefixes) await deleteIndexSubtree(rootId, directoryPath);
+
+      if (cleanup.removedPaths.length || removePrefixes.length) {
+        if (fullScan) await onWorkerUpdate?.({ remove: cleanup.removedPaths, removePrefixes });
+        else updateSearchIndex([], cleanup.removedPaths, removePrefixes);
+        for (const removedPath of cleanup.removedPaths) state.dragFileCache.delete(removedPath);
+        for (const prefix of removePrefixes) {
+          for (const cachedPath of [...state.dragFileCache.keys()]) {
+            if (cachedPath === prefix || cachedPath.startsWith(`${prefix}/`)) state.dragFileCache.delete(cachedPath);
+          }
+        }
+      }
+
+      const scannedAt = Date.now();
+      if (!fullScan) {
+        if (path) {
+          const directoryRecord = await getIndexRecord(rootId, path);
+          if (directoryRecord?.kind === 'directory') {
+            directoryRecord.directoryScannedAt = scannedAt;
+            await putIndexRecords(rootId, [directoryRecord]);
+          }
+        }
+
+        const currentMetadata = await getIndexMetadata(rootId) || {};
+        const metadataUpdate = { ...currentMetadata, schemaVersion: 4, entireFolderScannedAt: 0 };
+        if (!path) metadataUpdate.rootDirectoryScannedAt = scannedAt;
+        await setIndexMetadata(rootId, metadataUpdate);
+      }
+
+      return {
+        ...scan,
+        deletedPaths: cleanup.removedPaths,
+        removedDirectoryPaths: cleanup.removedDirectoryPaths
+      };
+    } finally {
+      state.activeDirectoryScans.delete(path);
+    }
+  }
+
+  // Serialize scans for the same root/directory. A normal browse refresh and
+  // an explicit Entire folder traversal can overlap; allowing both to stamp
+  // lastSeenScanId would make one scan mistake the other's records for deletions.
+  async function persistDirectorySurface(handle, path, options = {}) {
+    const rootId = state.rootId;
+    if (!rootId) return null;
+    const lockKey = `${rootId}\u0000${path}`;
+    const previous = state.directorySurfaceLocks.get(lockKey);
+    let release;
+    const lock = new Promise((resolve) => { release = resolve; });
+    state.directorySurfaceLocks.set(lockKey, lock);
+    if (previous) await previous.catch(() => {});
+    try {
+      if (state.rootId !== rootId) return null;
+      return await persistDirectorySurfaceUnlocked(handle, path, options);
+    } finally {
+      release();
+      if (state.directorySurfaceLocks.get(lockKey) === lock) {
+        state.directorySurfaceLocks.delete(lockKey);
+      }
+    }
   }
 
   async function loadDirectorySurface({ force = false, quiet = false } = {}) {
@@ -590,10 +933,19 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     const existing = state.directoryScanPromises.get(path);
     if (existing) return existing;
 
-    let scannedAt = 0;
-    if (path) scannedAt = state.recordMap.get(path)?.directoryScannedAt || 0;
-    else scannedAt = (await getIndexMetadata(state.rootId))?.rootDirectoryScannedAt || 0;
-    if (!force && Number.isFinite(scannedAt) && scannedAt > 0 && Date.now() - scannedAt < DIRECTORY_SCAN_MAX_AGE_MS) return null;
+    // Cached records are paged into the UI before checking the filesystem. This
+    // keeps extension startup/navigation responsive even with a large catalogue.
+    await loadCurrentDirectoryPage({ reset: true, quiet: true });
+    if (!quiet) render();
+
+    const rootMetadata = await getIndexMetadata(state.rootId) || {};
+    let scannedAt = rootMetadata.rootDirectoryScannedAt || 0;
+    if (path) scannedAt = (await getIndexRecord(state.rootId, path))?.directoryScannedAt || 0;
+    const entireTreeFresh = rootMetadata.entireFolderScannedAt > 0 && Date.now() - rootMetadata.entireFolderScannedAt < DIRECTORY_SCAN_MAX_AGE_MS;
+    if (!force && (entireTreeFresh || (Number.isFinite(scannedAt) && scannedAt > 0 && Date.now() - scannedAt < DIRECTORY_SCAN_MAX_AGE_MS))) {
+      if (!quiet) render();
+      return null;
+    }
 
     const rootId = state.rootId;
     const directoryHandle = state.current;
@@ -603,10 +955,11 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
         const summary = await persistDirectorySurface(directoryHandle, path, {
           onProgress: (visited) => setScan(true, `Reading ${path ? basename(path) : state.root.name}… ${visited.toLocaleString()} entries`)
         });
-        if (state.rootId !== rootId || !summary) return null;
-        const count = state.records.length.toLocaleString();
-        setFooter(`${count} discovered items`);
-        if (summary.visited || summary.deletedPaths.length) render();
+        if (state.rootId !== rootId || !summary || summary.cancelled) return null;
+        await loadCurrentDirectoryPage({ reset: true, quiet: true });
+        const count = await countIndexRecords(rootId);
+        setFooter(`${count.toLocaleString()} discovered items`);
+        if (!quiet) render();
         if ($('#search-input').value.trim() && state.searchScope === 'discovered') {
           queueSearch($('#search-input').value.trim());
         }
@@ -670,52 +1023,134 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
     state.fullFolderScanCancelled = false;
     state.fullFolderScanRootId = rootId;
+    // If the search worker already has this root, merge discovery changes in
+    // larger acknowledged batches. Otherwise it will be built from IndexedDB
+    // once the explicit search asks for it.
+    let workerForScan = state.searchWorkerIndexed && state.searchWorkerRootId === rootId && !state.searchWorkerIndexingPromise
+      ? state.searchWorker
+      : null;
+    if (!workerForScan) {
+      state.searchWorkerIndexed = false;
+      state.searchWorkerRootId = null;
+    }
+    const pendingWorkerUpdates = { upsert: [], remove: [], removePrefixes: [] };
+    const flushWorkerUpdates = async () => {
+      if (!workerForScan || state.rootId !== rootId || state.searchWorker !== workerForScan) {
+        pendingWorkerUpdates.upsert.length = 0;
+        pendingWorkerUpdates.remove.length = 0;
+        pendingWorkerUpdates.removePrefixes.length = 0;
+        return;
+      }
+      if (!pendingWorkerUpdates.upsert.length && !pendingWorkerUpdates.remove.length && !pendingWorkerUpdates.removePrefixes.length) return;
+      const batch = {
+        upsert: pendingWorkerUpdates.upsert.splice(0).map(workerRecord),
+        remove: pendingWorkerUpdates.remove.splice(0),
+        removePrefixes: pendingWorkerUpdates.removePrefixes.splice(0)
+      };
+      try {
+        await postSearchWorkerTask(workerForScan, 'update', batch);
+      } catch (error) {
+        console.warn('PocketFiles will rebuild its search index after a worker update failed:', error);
+        state.searchWorkerIndexed = false;
+        state.searchWorkerRootId = null;
+        workerForScan = null;
+      }
+    };
+    const queueWorkerUpdate = async ({ upsert = [], remove = [], removePrefixes = [] } = {}) => {
+      if (!workerForScan) return;
+      pendingWorkerUpdates.upsert.push(...upsert);
+      pendingWorkerUpdates.remove.push(...remove);
+      pendingWorkerUpdates.removePrefixes.push(...removePrefixes);
+      const queued = pendingWorkerUpdates.upsert.length + pendingWorkerUpdates.remove.length + pendingWorkerUpdates.removePrefixes.length;
+      if (queued >= 1000) await flushWorkerUpdates();
+    };
+
     const operation = (async () => {
-      const pending = [{ handle: state.root, path: '' }];
+      const pending = [''];
       const visitedDirectories = new Set();
       let foldersVisited = 0;
+      let entriesVisited = 0;
       let skippedDirectories = 0;
       let cancelled = false;
-      setScan(true, `Scanning entire folder… 0 folders · ${state.records.length.toLocaleString()} entries`);
+      let lastProgressAt = 0;
+      setScan(true, 'Scanning entire folder… 0 folders · 0 entries');
       $('#cancel-scan-button').hidden = false;
       $('#cancel-scan-button').disabled = false;
       try {
+        await setIndexMetadata(rootId, { ...metadata, entireFolderScannedAt: 0, rootDirectoryScannedAt: 0, schemaVersion: 4 });
         while (pending.length) {
           if (state.fullFolderScanCancelled || state.rootId !== rootId) { cancelled = true; break; }
-          const current = pending.pop();
-          if (visitedDirectories.has(current.path)) continue;
-          visitedDirectories.add(current.path);
+          const path = pending.pop();
+          if (visitedDirectories.has(path)) continue;
+          visitedDirectories.add(path);
+
           try {
-            const summary = await persistDirectorySurface(current.handle, current.path, {
+            let directoryHandle = state.root;
+            if (path) {
+              const stored = await getIndexRecord(rootId, path);
+              directoryHandle = stored?.kind === 'directory' ? stored.handle : null;
+              if (!directoryHandle) {
+                directoryHandle = await resolveDirectoryHandle(state.root, path, [], { useCachedHandles: false });
+              }
+            }
+
+            const summary = await persistDirectorySurface(directoryHandle, path, {
               fullScan: true,
-              onProgress: (visited) => setScan(true, `Scanning entire folder… ${foldersVisited.toLocaleString()} folders · ${visited.toLocaleString()} entries in current folder`)
+              onWorkerUpdate: queueWorkerUpdate,
+              shouldCancel: () => state.fullFolderScanCancelled || state.rootId !== rootId,
+              onDiscoveredDirectories: (directories) => {
+                for (const directory of directories) pending.push(directory.path);
+              },
+              onProgress: (visited) => {
+                const now = performance.now();
+                if (now - lastProgressAt < 300) return;
+                lastProgressAt = now;
+                setScan(true, `Scanning entire folder… ${foldersVisited.toLocaleString()} folders · ${entriesVisited.toLocaleString()} entries discovered · ${visited.toLocaleString()} in current folder`);
+              }
             });
+            if (summary?.cancelled) cancelled = true;
             if (state.rootId !== rootId) { cancelled = true; break; }
             foldersVisited++;
-            for (const record of summary?.directRecords || []) {
-              if (record.kind === 'directory') pending.push({ handle: record.handle, path: record.path });
-            }
+            entriesVisited += summary?.visited || 0;
           } catch (error) {
             skippedDirectories++;
-            console.debug(`PocketFiles could not discover ${current.path || state.root.name}:`, error);
+            console.debug(`PocketFiles could not discover ${path || state.root.name}:`, error);
           }
+
           if (state.fullFolderScanCancelled || state.rootId !== rootId) cancelled = true;
-          if (state.rootId === rootId) setScan(true, `Scanning entire folder… ${foldersVisited.toLocaleString()} folders · ${state.records.length.toLocaleString()} entries`);
+          if (cancelled) break;
+          const progressNow = performance.now();
+          if (progressNow - lastProgressAt >= 300) {
+            lastProgressAt = progressNow;
+            setScan(true, `Scanning entire folder… ${foldersVisited.toLocaleString()} folders · ${entriesVisited.toLocaleString()} entries discovered`);
+          }
         }
 
+        await flushWorkerUpdates();
+        if (!workerForScan) {
+          // A worker that was still building at scan start may have completed
+          // against a partial snapshot. Force the next search to restore from DB.
+          state.searchWorkerIndexed = false;
+          state.searchWorkerRootId = null;
+        }
         if (state.rootId === rootId) {
+          const total = await countIndexRecords(rootId);
           if (!cancelled && !state.fullFolderScanCancelled && skippedDirectories === 0) {
             const latest = await getIndexMetadata(rootId) || {};
-            await setIndexMetadata(rootId, { ...latest, entireFolderScannedAt: Date.now(), schemaVersion: 2 });
-            setFooter(`${state.records.length.toLocaleString()} items discovered · Entire folder checked`);
+            const completedAt = Date.now();
+            await setIndexMetadata(rootId, { ...latest, entireFolderScannedAt: completedAt, rootDirectoryScannedAt: completedAt, schemaVersion: 4 });
+            setFooter(`${total.toLocaleString()} items discovered · Entire folder checked`);
           } else if (cancelled || state.fullFolderScanCancelled) {
-            setFooter(`${state.records.length.toLocaleString()} items discovered · Partial scan saved`);
+            setFooter(`${total.toLocaleString()} items discovered · Partial scan saved`);
           } else {
-            setFooter(`${state.records.length.toLocaleString()} items discovered · ${skippedDirectories} folders unavailable`);
+            setFooter(`${total.toLocaleString()} items discovered · ${skippedDirectories} folders unavailable`);
           }
+          // Re-anchor the current page in case the scan discovered or removed
+          // direct children while the user was searching.
+          if (!$('#search-input').value.trim()) await loadCurrentDirectoryPage({ reset: true, quiet: true });
           render();
         }
-        return { cancelled, skippedDirectories, foldersVisited };
+        return { cancelled, skippedDirectories, foldersVisited, entriesVisited };
       } finally {
         if (state.rootId === rootId) {
           $('#cancel-scan-button').hidden = true;
@@ -756,16 +1191,16 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
     const operation = (async () => {
       try {
-        const cachedRecords = await getIndexRecords(rootId);
+        // Startup restores only the first page of the active directory. The
+        // remainder stays in IndexedDB until the user scrolls for it.
+        await loadCurrentDirectoryPage({ reset: true, quiet: true });
         if (!isCurrentRoot()) return;
-        rebuildRecordMap(cachedRecords);
-        resetSearchIndex(state.records);
-        const activeQuery = $('#search-input').value.trim();
-        if (activeQuery) queueSearch(activeQuery);
-        try { await resolveCurrentDirectory(); }
-        catch (_) { state.currentPath = []; state.current = rootHandle; }
-        $('#search-hint').textContent = `Search discovered items in ${rootHandle.name}`;
+        const cachedCount = await countIndexRecords(rootId);
+        if (!isCurrentRoot()) return;
         render();
+        setFooter(cachedCount
+          ? `${cachedCount.toLocaleString()} cached items · Loading current folder`
+          : 'Building local index');
 
         let permission = 'denied';
         try { permission = await rootHandle.queryPermission({ mode: 'readwrite' }); }
@@ -779,9 +1214,10 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
           setFolderActionLabel('Reconnect folder');
           setScan(false);
           $('#cancel-scan-button').hidden = true;
-          setFooter(state.records.length
-            ? `${state.records.length.toLocaleString()} cached items · Reconnect to discover more`
+          setFooter(cachedCount
+            ? `${cachedCount.toLocaleString()} cached items · Reconnect to discover more`
             : 'Folder permission required to build the index');
+          if ($('#search-input').value.trim()) queueSearch($('#search-input').value.trim());
           if (!state.records.length) render();
           return;
         }
@@ -790,10 +1226,12 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
         setConnected(true, rootHandle.name);
         if (!state.reconnecting) setFolderActionLabel('Change folder');
         await resolveCurrentDirectory();
+        if (!isCurrentRoot()) return;
         await loadDirectorySurface({ force });
         if (!isCurrentRoot()) return;
         setScan(false);
-        setFooter(`${state.records.length.toLocaleString()} items discovered`);
+        const total = await countIndexRecords(rootId);
+        setFooter(`${total.toLocaleString()} cached items`);
         $('#search-hint').textContent = `Search discovered items in ${rootHandle.name}`;
         render();
         if ($('#search-input').value.trim()) queueSearch($('#search-input').value.trim());
@@ -833,24 +1271,29 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     if (state.fullFolderScanPromise) cancelEntireFolderScan();
     if (state.fullFolderScanPromise) await state.fullFolderScanPromise;
     await loadDirectorySurface({ force: true });
+    await loadCurrentDirectoryPage({ reset: true, quiet: true });
     render();
   }
 
   async function resolveCurrentDirectory({ useCachedHandles = true } = {}) {
     if (!state.root) return;
+    const path = state.currentPath.join('/');
+    if (!path) {
+      state.current = state.root;
+      return;
+    }
 
-    if (!state.permissionGranted && state.currentPath.length) {
-      const cachedPath = state.currentPath.join('/');
-      const cachedDirectory = state.recordMap.get(cachedPath);
-      state.current = cachedDirectory?.kind === 'directory' ? cachedDirectory.handle : state.root;
+    const cachedDirectory = await getIndexRecord(state.rootId, path);
+    if (cachedDirectory?.kind === 'directory' && cachedDirectory.handle && (useCachedHandles || !state.permissionGranted)) {
+      state.current = cachedDirectory.handle;
       return;
     }
 
     state.current = await resolveDirectoryHandle(
       state.root,
-      state.currentPath.join('/'),
-      state.records,
-      { useCachedHandles }
+      path,
+      [],
+      { useCachedHandles: false }
     );
   }
 
@@ -922,20 +1365,18 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
   function getVisibleRecords() {
     const query = $('#search-input').value.trim();
-    let results;
-    if (query) {
-      results = state.searchResultQuery === query ? state.searchResults.slice() : [];
-    } else if (state.view === 'recent') {
-      results = state.recents.map((item) => state.recordMap.get(item.path)).filter(Boolean);
-    } else if (state.view === 'favorites') {
-      results = [...state.favorites].map((path) => state.recordMap.get(path)).filter(Boolean);
-    } else {
-      const currentKey = state.currentPath.join('/');
-      // This index is rebuilt alongside recordMap, so opening a folder reads
-      // only its direct children instead of filtering the whole catalogue.
-      return state.directoryChildren.get(currentKey) || [];
-    }
-    return sortRecords(results);
+    if (query) return state.searchResultQuery === query ? state.searchResults.slice() : [];
+    if (state.view === 'recent' || state.view === 'favorites') return state.specialViewRecords.slice();
+    return state.records;
+  }
+
+  async function loadSpecialViewRecords() {
+    const paths = state.view === 'recent'
+      ? state.recents.map((item) => item.path)
+      : [...state.favorites];
+    const records = await getRecordsForPaths(paths);
+    state.specialViewRecords = sortRecords(records);
+    cacheResidentRecords(records);
   }
 
   function getGridColumnCount(list) {
@@ -989,6 +1430,14 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     }
     content.innerHTML = rows.join('');
     void hydrateVisibleMetadata(records.slice(window.startIndex, window.endIndex));
+    if (shouldLoadNextPage({
+      scrollTop: list.scrollTop,
+      clientHeight: list.clientHeight,
+      scrollHeight: list.scrollHeight
+    })) {
+      if ($('#search-input').value.trim()) void loadMoreSearchResults();
+      else if (state.view === 'all') void loadMoreDirectoryPage();
+    }
   }
 
   function render() {
@@ -1004,7 +1453,10 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
       state.virtualRangeKey = null;
     }
     state.visibleRecords = records;
-    $('#item-count').textContent = `${records.length.toLocaleString()} ${records.length === 1 ? 'item' : 'items'}`;
+    const queryActive = Boolean(query);
+    $('#item-count').textContent = queryActive
+      ? `${records.length.toLocaleString()} of ${state.searchResultPaths.length.toLocaleString()} results`
+      : `${records.length.toLocaleString()}${state.directoryHasMore && state.view === 'all' ? '+' : ''} ${records.length === 1 ? 'item' : 'items'}`;
     const selectionToolbar = $('#selection-toolbar');
     const selectionActive = state.selected.size > 0;
     selectionToolbar.classList.toggle('is-visible', selectionActive);
@@ -1018,7 +1470,9 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     selectVisible.checked = visibleSelection.checked;
     selectVisible.indeterminate = visibleSelection.indeterminate;
     selectVisible.disabled = visibleSelection.total === 0;
-    selectVisible.setAttribute('aria-label', `Select all ${visibleSelection.total} items currently shown`);
+    selectVisible.setAttribute('aria-label', queryActive || state.view !== 'all'
+      ? `Select all ${visibleSelection.total} loaded items`
+      : 'Select all files and folders in this directory');
     $('#extract-button').hidden = !(state.selected.size === 1 && extOf(basename([...state.selected][0])) === 'zip');
     list.classList.toggle('grid-layout', state.grid);
     if (!records.length) {
@@ -1083,8 +1537,19 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     render();
   }
 
-  function handleSelectVisibleChange(event) {
-    state.selected = updateVisibleSelection(state.selected, state.visibleRecords, event.currentTarget.checked);
+  async function handleSelectVisibleChange(event) {
+    const checked = event.currentTarget.checked;
+    const queryActive = Boolean($('#search-input').value.trim());
+    if (!queryActive && state.view === 'all') {
+      // The master checkbox represents the whole current directory, not only
+      // the rows fetched so far. The explicit user action may materialize the
+      // path set, while ordinary browsing remains paged.
+      const paths = await getIndexPathsForDirectory(state.rootId, state.currentPath.join('/'));
+      if (checked) for (const path of paths) state.selected.add(path);
+      else for (const path of paths) state.selected.delete(path);
+    } else {
+      state.selected = updateVisibleSelection(state.selected, state.visibleRecords, checked);
+    }
     render();
   }
 
@@ -1131,8 +1596,14 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     const row = event.target.closest?.('.file-row');
     if (!row || !row.draggable || state.selected.size > 0) { event.preventDefault(); return; }
     const path = row.dataset.path;
+    // dragstart must stay synchronous: browsers only permit setting drag data
+    // during the trusted event dispatch. Rendered rows are already backed by
+    // the resident record map, so no IndexedDB lookup is needed here.
     const record = state.recordMap.get(path);
-    if (!record || record.kind !== 'file') return;
+    if (!record || record.kind !== 'file') {
+      event.preventDefault();
+      return;
+    }
     try {
       const file = state.dragFileCache.get(path);
       if (!file) {
@@ -1298,9 +1769,23 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     }
   }
 
+  async function getRecordsForPaths(paths = []) {
+    const output = [];
+    const uniquePaths = [...new Set(paths)].filter(Boolean);
+    for (let offset = 0; offset < uniquePaths.length; offset += 250) {
+      const batch = await getIndexRecordsByPaths(state.rootId, uniquePaths.slice(offset, offset + 250));
+      output.push(...batch);
+    }
+    return output;
+  }
+
+  async function getSelectedRecords() {
+    return getRecordsForPaths([...state.selected]);
+  }
+
   async function selectedEntries() {
     const output = [];
-    const chosen = [...state.selected].map((path) => state.recordMap.get(path)).filter(Boolean);
+    const chosen = await getSelectedRecords();
     for (const record of chosen) {
       if (record.kind === 'directory') {
         const files = [];
@@ -1344,7 +1829,7 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
   async function selectedClipboardEntries() {
     const output = [];
-    const chosen = [...state.selected].map((path) => state.recordMap.get(path)).filter(Boolean);
+    const chosen = await getSelectedRecords();
     for (const record of chosen) {
       if (record.kind === 'directory') {
         await collectClipboardEntries(record.handle, basename(record.path), output);
@@ -1599,7 +2084,7 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
   }
   async function extractSelection() {
     const path = [...state.selected][0];
-    const record = state.recordMap.get(path);
+    const record = (await getRecordsForPaths([path]))[0];
     if (!record || record.kind !== 'file') return;
     const button = $('#extract-button'); button.disabled = true; button.setAttribute('aria-busy', 'true');
     try {
@@ -1619,12 +2104,12 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
   async function saveSelected() {
     if (!state.selected.size) return;
-    const chosen = [...state.selected].map((path) => state.recordMap.get(path)).filter(Boolean);
+    const chosen = await getSelectedRecords();
     if (chosen.some((record) => record.kind === 'directory') || chosen.length > 1) {
       await compressSelection();
       return;
     }
-    await downloadRecord(chosen[0]);
+    if (chosen[0]) await downloadRecord(chosen[0]);
   }
 
   async function writeDroppedFiles(files) {
@@ -1678,7 +2163,12 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     });
     window.addEventListener('resize', updateTabs);
     const fileList = $('#file-list');
-    fileList.addEventListener('scroll', () => renderVirtualWindow(false), { passive: true });
+    fileList.addEventListener('scroll', () => {
+      renderVirtualWindow(false);
+      if (!shouldLoadNextPage({ scrollTop: fileList.scrollTop, clientHeight: fileList.clientHeight, scrollHeight: fileList.scrollHeight })) return;
+      if ($('#search-input').value.trim()) void loadMoreSearchResults();
+      else if (state.view === 'all') void loadMoreDirectoryPage();
+    }, { passive: true });
     fileList.addEventListener('change', handleFileListChange);
     fileList.addEventListener('click', handleFileListClick);
     fileList.addEventListener('pointerover', handleFileListPointerOver);
@@ -1708,7 +2198,14 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
         render();
       }
     });
-    document.querySelectorAll('.view-tab').forEach((button) => button.addEventListener('click', () => { state.view = button.dataset.view; state.selected.clear(); updateTabs(); render(); }));
+    document.querySelectorAll('.view-tab').forEach((button) => button.addEventListener('click', () => {
+      state.view = button.dataset.view;
+      state.selected.clear();
+      updateTabs();
+      if (state.view === 'recent' || state.view === 'favorites') {
+        void loadSpecialViewRecords().then(render).catch((error) => { console.warn('PocketFiles could not load this view:', error); render(); });
+      } else render();
+    }));
     $('#up-button').addEventListener('click', async () => {
       if (!state.currentPath.length) return;
       state.currentPath.pop(); state.selected.clear(); $('#search-input').value = ''; queueSearch('');

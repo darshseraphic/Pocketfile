@@ -71,3 +71,43 @@ test('search index does not keep a duplicate per-document trigram table', () => 
   assert.doesNotMatch(source, /pathTrigrams/);
   assert.match(source, /const previousText = documents\.get\(path\)/);
 });
+
+test('progressive worker indexing acknowledges batches and preserves search correctness', () => {
+  const worker = createWorkerHarness();
+  worker.send({ type: 'index-start', id: 10 });
+  assert.equal(worker.take().type, 'index-started');
+
+  worker.send({
+    type: 'index-batch',
+    id: 11,
+    records: [
+      { path: 'Archive/Invoices/2026/alpha-invoice.pdf' },
+      { path: 'Pictures/holiday.jpg' }
+    ]
+  });
+  const batch = worker.take();
+  assert.equal(batch.type, 'index-batch-done');
+  assert.equal(batch.count, 2);
+
+  worker.send({ type: 'index-finish', id: 12 });
+  assert.equal(worker.take().type, 'indexed');
+  worker.send({ type: 'search', id: 13, query: 'invoice' });
+  assert.deepEqual(Array.from(worker.take().paths), ['Archive/Invoices/2026/alpha-invoice.pdf']);
+});
+
+test('worker incremental subtree removal keeps the replacement directory record', () => {
+  const worker = createWorkerHarness();
+  worker.send({ type: 'index', records: [
+    { path: 'Folder' },
+    { path: 'Folder/old.txt' },
+    { path: 'Folder/Nested/old.pdf' },
+    { path: 'Unrelated/keep.txt' }
+  ] });
+  worker.take();
+  worker.send({ type: 'update', removePrefixes: ['Folder'] });
+  worker.take();
+  worker.send({ type: 'search', id: 14, query: 'folder' });
+  assert.deepEqual(Array.from(worker.take().paths), ['Folder']);
+  worker.send({ type: 'search', id: 15, query: 'old.txt' });
+  assert.deepEqual(Array.from(worker.take().paths), []);
+});

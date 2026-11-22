@@ -4,6 +4,9 @@ Notable user-facing changes are recorded here. This file summarizes the PocketFi
 
 ## Unreleased
 
+### Runtime fixes
+- Fix a side-panel module parse error in the file drag-start handler by resolving already-rendered records synchronously from the resident record cache; this allows startup event binding and restores Connect Folder, search-scope and theme controls.
+
 ### Interface and selection
 - Use one cycling search-scope button that changes between **Discover** and **Entire folder** when tapped.
 - Add a master checkbox beside the selected-item count to select or clear all currently visible entries; animate the selection toolbar smoothly as it appears and collapses.
@@ -14,7 +17,7 @@ Notable user-facing changes are recorded here. This file summarizes the PocketFi
 - Replace automatic recursive discovery with immediate-child directory-surface discovery during normal browsing; unopened nested directories are not traversed.
 - Hydrate file size, modification date, and MIME type only for visible virtualized rows, with at most three concurrent metadata reads and a five-minute freshness window.
 - Add **Discovered** and **Entire folder** search scopes. Entire-folder search explicitly traverses nested directories, reports folder and entry progress, supports cancellation, preserves successful discoveries, and reuses completed scans for five minutes.
-- Persist metadata-hydration and per-directory scan timestamps additively in IndexedDB without changing the database version.
+- Persist metadata-hydration and per-directory scan timestamps in IndexedDB; later progressive catalogue paging adds an indexed schema migration.
 - Move substring search into a dedicated Web Worker backed by an inverted trigram index, with a scan fallback for one- and two-character queries.
 - Keep file contents out of the persistent index and retain the existing File System Access API permission flow.
 - Provide a direct **Reconnect folder** action that requests permission from the saved directory handle in response to a user gesture, then resumes lazy directory discovery without requiring the user to pick the same folder again.
@@ -24,7 +27,12 @@ Notable user-facing changes are recorded here. This file summarizes the PocketFi
 - Avoid retaining a `File` object for every indexed file; retrieve file data on demand and keep a small hover-prefetch cache only for drag-and-drop.
 - Initialize the search worker only when a user performs a search, update an active worker incrementally, and reduce duplicate searchable text and temporary trigram-intersection allocations.
 - Virtualize list and grid results so only visible rows plus a small overscan window are mounted, while preserving the full result count and accessible item positions.
-- Build a sorted parent-directory-to-children lookup with each catalogue rebuild, avoiding a full-catalogue filter when navigating between folders.
+- Add progressive catalogue restoration: load the first 100 entries for the active directory, then page further entries from IndexedDB as the user scrolls.
+- Add a compound root/parent/sort IndexedDB index (database version 4) and migrate existing records in place so a single directory can be paged without loading the full root catalogue.
+- Stream directory discovery in 200-entry batches; merge fetched list pages with a linear ordered merge instead of repeatedly sorting the entire resident list.
+- Keep full-folder discovery incremental, throttle progress updates, and batch updates to an already-built search worker; initialize the worker from bounded IndexedDB chunks when it is first needed.
+- Guard directory-page requests with generation tokens so a late response from a previous folder cannot replace the current folder's entries.
+- Serialize current-folder refreshes and explicit whole-tree discovery for the same directory so overlapping scans cannot invalidate each other's scan markers or remove valid records.
 - Delegate row selection, open, favorite, download, hover-prefetch, drag, and breadcrumb events to stable containers instead of wiring listeners to each rendered row.
 
 ## 0.4.2

@@ -5,6 +5,7 @@ import {
   DIRECTORY_SCAN_MAX_AGE_MS,
   VISIBLE_METADATA_HYDRATION_LIMIT,
   indexDirectorySurface,
+  scanDirectorySurfaceBatched,
   metadataNeedsHydration,
   resolveDirectoryHandle
 } from '../indexer.js';
@@ -125,4 +126,44 @@ test('directory navigation can bypass cached handles for a fresh lookup', async 
     { path: 'Parent/Nested', kind: 'directory', handle: { marker: 'stale nested' } }
   ], { useCachedHandles: false });
   assert.equal(resolved, nested);
+});
+
+
+test('batched directory scanning persists bounded surfaces without reading file metadata', async () => {
+  const entries = Array.from({ length: 450 }, (_, index) => [`file-${String(index).padStart(3, '0')}.txt`, makeFile(`file-${index}.txt`)]);
+  const root = makeDirectory('root', entries);
+  const batchSizes = [];
+  let completed = 0;
+  const result = await scanDirectorySurfaceBatched(root, '', {
+    batchSize: 200,
+    getCachedRecords: async () => [],
+    onBatch: async (records) => { batchSizes.push(records.length); },
+    onComplete: async () => { completed++; return {}; }
+  });
+
+  assert.deepEqual(batchSizes, [200, 200, 50]);
+  assert.equal(result.visited, 450);
+  assert.equal(result.batches, 3);
+  assert.equal(result.cancelled, false);
+  assert.equal(completed, 1);
+  assert.equal(entries[0][1].getFileCalls, 0);
+});
+
+test('batched directory scanning observes cancellation between persisted batches', async () => {
+  const entries = Array.from({ length: 600 }, (_, index) => [`item-${index}.txt`, makeFile(`item-${index}.txt`)]);
+  const root = makeDirectory('root', entries);
+  let cancel = false;
+  let persisted = 0;
+  let completed = 0;
+  const result = await scanDirectorySurfaceBatched(root, '', {
+    batchSize: 100,
+    getCachedRecords: async () => [],
+    onBatch: async (records) => { persisted += records.length; cancel = true; },
+    shouldCancel: () => cancel,
+    onComplete: async () => { completed++; return {}; }
+  });
+
+  assert.equal(result.cancelled, true);
+  assert.equal(persisted, 100);
+  assert.equal(completed, 0, 'cancelled scans must not prune unseen cached entries');
 });

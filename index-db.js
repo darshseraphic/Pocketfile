@@ -1,5 +1,5 @@
 const DATABASE_NAME = 'pocketfiles-handles';
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 4;
 
 let databasePromise;
 
@@ -11,20 +11,47 @@ function openDatabase() {
 
     request.onupgradeneeded = () => {
       const db = request.result;
+      const transaction = request.transaction;
 
-      // Keep the existing handle store intact for upgrades from version 1.
       if (!db.objectStoreNames.contains('handles')) {
         db.createObjectStore('handles');
       }
 
+      let records;
       if (!db.objectStoreNames.contains('records')) {
-        const records = db.createObjectStore('records', { keyPath: ['rootId', 'path'] });
+        records = db.createObjectStore('records', { keyPath: ['rootId', 'path'] });
         records.createIndex('by-root', 'rootId', { unique: false });
+      } else {
+        records = transaction.objectStore('records');
       }
 
       if (!db.objectStoreNames.contains('indexMetadata')) {
         db.createObjectStore('indexMetadata', { keyPath: 'rootId' });
       }
+
+      if (!records.indexNames.contains('by-root')) {
+        records.createIndex('by-root', 'rootId', { unique: false });
+      }
+
+      // Version 4 adds a compound index for paging one directory without loading
+      // the rest of the root catalogue. Existing rows are upgraded in-place.
+      if (!records.indexNames.contains('by-root-parent-sort')) {
+        records.createIndex('by-root-parent-sort', ['rootId', 'parentPath', 'sortKey', 'path'], { unique: false });
+      }
+
+      const cursorRequest = records.openCursor();
+      cursorRequest.onsuccess = () => {
+        const cursor = cursorRequest.result;
+        if (!cursor) return;
+        const value = cursor.value;
+        if (value && (typeof value.parentPath !== 'string' || typeof value.sortKey !== 'string')) {
+          value.parentPath = parentPathOf(value.path);
+          value.sortKey = sortKeyOf(value.kind, value.name);
+          value.lastSeenScanId = value.lastSeenScanId || '';
+          cursor.update(value);
+        }
+        cursor.continue();
+      };
     };
 
     request.onsuccess = () => {
@@ -47,6 +74,16 @@ function openDatabase() {
   return databasePromise;
 }
 
+function parentPathOf(path) {
+  const value = String(path || '');
+  const separator = value.lastIndexOf('/');
+  return separator < 0 ? '' : value.slice(0, separator);
+}
+
+function sortKeyOf(kind, name) {
+  return `${kind === 'directory' ? '0' : '1'}${String(name || '').toLocaleLowerCase()}`;
+}
+
 function requestResult(request) {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
@@ -60,6 +97,12 @@ function transactionDone(transaction) {
     transaction.onerror = () => reject(transaction.error || new Error('IndexedDB transaction failed.'));
     transaction.onabort = () => reject(transaction.error || new Error('IndexedDB transaction was aborted.'));
   });
+}
+
+function directoryCursorRange(rootId, directoryPath) {
+  // Compound index keys are ordered by root, parent, then name. A lower-bound
+  // cursor plus an explicit prefix check avoids constructing a fragile upper key.
+  return IDBKeyRange.lowerBound([rootId, directoryPath]);
 }
 
 export async function getStoredHandle(key) {
@@ -79,6 +122,8 @@ export async function setStoredHandle(key, value) {
   await done;
 }
 
+// Legacy full-root retrieval remains available for maintenance and tests. The
+// side panel uses the paged APIs below for normal startup and browsing.
 export async function getIndexRecords(rootId) {
   if (!rootId) return [];
   const db = await openDatabase();
@@ -89,10 +134,133 @@ export async function getIndexRecords(rootId) {
   return result || [];
 }
 
+export async function getIndexRecord(rootId, path) {
+  if (!rootId || typeof path !== 'string') return null;
+  const db = await openDatabase();
+  const tx = db.transaction('records', 'readonly');
+  const done = transactionDone(tx);
+  const result = await requestResult(tx.objectStore('records').get([rootId, path]));
+  await done;
+  return result || null;
+}
+
+export async function getIndexRecordsByPaths(rootId, paths = []) {
+  if (!rootId || !paths.length) return [];
+  const db = await openDatabase();
+  const tx = db.transaction('records', 'readonly');
+  const done = transactionDone(tx);
+  const store = tx.objectStore('records');
+  const requests = paths.map((path) => requestResult(store.get([rootId, path])));
+  const rows = await Promise.all(requests);
+  await done;
+  return rows.filter(Boolean);
+}
+
+/**
+ * Fetch one sorted page of direct children for a directory. `after` is the
+ * compound index key returned as `nextCursor` by the previous call.
+ */
+export async function getIndexRecordsPage(rootId, directoryPath = '', { limit = 100, after = null } = {}) {
+  if (!rootId) return { records: [], nextCursor: null, hasMore: false };
+  const pageSize = Math.max(1, Math.min(500, Math.floor(Number(limit) || 100)));
+  const db = await openDatabase();
+  const tx = db.transaction('records', 'readonly');
+  const done = transactionDone(tx);
+  const index = tx.objectStore('records').index('by-root-parent-sort');
+  const range = after ? IDBKeyRange.lowerBound(after, true) : directoryCursorRange(rootId, directoryPath);
+  const records = [];
+  let nextCursor = null;
+  let hasMore = false;
+
+  const cursorRequest = index.openCursor(range, 'next');
+  cursorRequest.onsuccess = () => {
+    const cursor = cursorRequest.result;
+    if (!cursor) return;
+    const key = cursor.key;
+    if (key[0] !== rootId || key[1] !== directoryPath) return;
+
+    if (records.length >= pageSize) {
+      hasMore = true;
+      return;
+    }
+
+    records.push(cursor.value);
+    nextCursor = key;
+    cursor.continue();
+  };
+
+  await done;
+  return { records, nextCursor, hasMore };
+}
+
+/** Fetch a bounded batch across the whole root, ordered by its primary key. */
+export async function getIndexRecordsChunk(rootId, afterPath = null, limit = 500) {
+  if (!rootId) return { records: [], nextPath: null, hasMore: false };
+  const pageSize = Math.max(1, Math.min(1000, Math.floor(Number(limit) || 500)));
+  const db = await openDatabase();
+  const tx = db.transaction('records', 'readonly');
+  const done = transactionDone(tx);
+  const store = tx.objectStore('records');
+  const range = afterPath == null
+    ? IDBKeyRange.lowerBound([rootId, ''])
+    : IDBKeyRange.lowerBound([rootId, afterPath], true);
+  const records = [];
+  let nextPath = null;
+  let hasMore = false;
+
+  const cursorRequest = store.openCursor(range, 'next');
+  cursorRequest.onsuccess = () => {
+    const cursor = cursorRequest.result;
+    if (!cursor) return;
+    if (cursor.primaryKey[0] !== rootId) return;
+    if (records.length >= pageSize) {
+      hasMore = true;
+      return;
+    }
+    records.push(cursor.value);
+    nextPath = cursor.value.path;
+    cursor.continue();
+  };
+
+  await done;
+  return { records, nextPath, hasMore };
+}
+
+export async function getIndexPathsForDirectory(rootId, directoryPath = '') {
+  if (!rootId) return [];
+  const db = await openDatabase();
+  const tx = db.transaction('records', 'readonly');
+  const done = transactionDone(tx);
+  const index = tx.objectStore('records').index('by-root-parent-sort');
+  const paths = [];
+  const cursorRequest = index.openCursor(directoryCursorRange(rootId, directoryPath), 'next');
+  cursorRequest.onsuccess = () => {
+    const cursor = cursorRequest.result;
+    if (!cursor) return;
+    if (cursor.key[0] !== rootId || cursor.key[1] !== directoryPath) return;
+    paths.push(cursor.value.path);
+    cursor.continue();
+  };
+  await done;
+  return paths;
+}
+
+export async function countIndexRecords(rootId) {
+  if (!rootId) return 0;
+  const db = await openDatabase();
+  const tx = db.transaction('records', 'readonly');
+  const done = transactionDone(tx);
+  const count = await requestResult(tx.objectStore('records').index('by-root').count(rootId));
+  await done;
+  return count || 0;
+}
+
 function persistedRecord(rootId, record) {
   return {
     rootId,
     path: record.path,
+    parentPath: typeof record.parentPath === 'string' ? record.parentPath : parentPathOf(record.path),
+    sortKey: typeof record.sortKey === 'string' ? record.sortKey : sortKeyOf(record.kind, record.name),
     name: record.name,
     kind: record.kind,
     size: record.kind === 'file' ? record.size : null,
@@ -100,6 +268,7 @@ function persistedRecord(rootId, record) {
     type: record.kind === 'file' ? (record.type || '') : '',
     metadataCheckedAt: record.kind === 'file' ? (record.metadataCheckedAt || 0) : 0,
     directoryScannedAt: record.kind === 'directory' ? (record.directoryScannedAt || 0) : 0,
+    lastSeenScanId: record.lastSeenScanId || '',
     handle: record.handle
   };
 }
@@ -124,6 +293,57 @@ export async function deleteIndexRecords(rootId, paths) {
   await done;
 }
 
+/**
+ * Delete direct children not encountered by the completed directory scan.
+ * Returns removed directory paths so their cached descendants can be pruned.
+ */
+export async function deleteUnseenDirectoryRecords(rootId, directoryPath, scanId) {
+  if (!rootId || !scanId) return [];
+  const db = await openDatabase();
+  const tx = db.transaction('records', 'readwrite');
+  const done = transactionDone(tx);
+  const store = tx.objectStore('records');
+  const index = store.index('by-root-parent-sort');
+  const removedDirectories = [];
+  const removedPaths = [];
+  const cursorRequest = index.openCursor(directoryCursorRange(rootId, directoryPath), 'next');
+  cursorRequest.onsuccess = () => {
+    const cursor = cursorRequest.result;
+    if (!cursor) return;
+    if (cursor.key[0] !== rootId || cursor.key[1] !== directoryPath) return;
+    const record = cursor.value;
+    if (record.lastSeenScanId !== scanId) {
+      removedPaths.push(record.path);
+      if (record.kind === 'directory') removedDirectories.push(record.path);
+      cursor.delete();
+    }
+    cursor.continue();
+  };
+  await done;
+  return { removedPaths, removedDirectoryPaths: removedDirectories };
+}
+
+/** Remove all cached descendants of a directory without loading them to JS. */
+export async function deleteIndexSubtree(rootId, directoryPath) {
+  if (!rootId || !directoryPath) return 0;
+  const db = await openDatabase();
+  const tx = db.transaction('records', 'readwrite');
+  const done = transactionDone(tx);
+  const store = tx.objectStore('records');
+  const lower = [rootId, `${directoryPath}/`];
+  const upper = [rootId, `${directoryPath}/\uffff`];
+  let deleted = 0;
+  const cursorRequest = store.openCursor(IDBKeyRange.bound(lower, upper), 'next');
+  cursorRequest.onsuccess = () => {
+    const cursor = cursorRequest.result;
+    if (!cursor) return;
+    cursor.delete();
+    deleted++;
+    cursor.continue();
+  };
+  await done;
+  return deleted;
+}
 
 export async function deleteIndexRoot(rootId) {
   if (!rootId) return;
@@ -132,7 +352,6 @@ export async function deleteIndexRoot(rootId) {
   const done = transactionDone(tx);
   const records = tx.objectStore('records');
   const cursorRequest = records.index('by-root').openKeyCursor(IDBKeyRange.only(rootId));
-
   cursorRequest.onsuccess = () => {
     const cursor = cursorRequest.result;
     if (!cursor) return;

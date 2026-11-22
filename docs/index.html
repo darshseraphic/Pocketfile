@@ -118,7 +118,7 @@
             <div class="folder-stats"><strong>24 <small>items found</small></strong><span>3 folders · 21 files</span></div>
             <div class="mini-file-list"><span><i class="mini-folder">▰</i> Assets <small>Folder</small></span><span><i class="mini-file-icon">MD</i> Project brief.md <small>12 KB</small></span><span><i class="mini-file-icon">PDF</i> Research.pdf <small>820 KB</small></span></div>
           </div>
-          <div class="feature-copy"><span class="feature-index">01</span><h3>Start with your folder.</h3><p>Connect a folder you choose. PocketFiles discovers immediate children as you browse and explores nested directories only when you request an Entire folder search.</p></div>
+          <div class="feature-copy"><span class="feature-index">01</span><h3>Start with your folder.</h3><p>Connect a folder you choose. PocketFiles restores the first 100 entries in the open directory, then fetches more as you scroll. It discovers immediate children as you browse and explores nested directories only when you request an Entire folder search.</p></div>
         </article>
         <article class="feature-card">
           <div class="feature-visual find-visual" aria-hidden="true">
@@ -128,7 +128,7 @@
             <div class="search-result muted-result"><i class="mini-file-icon">PDF</i><div><b>Project overview.pdf</b><small>Archive / Projects</small></div><span>840 KB</span></div>
             <div class="search-note">Discovered · Entire folder</div>
           </div>
-          <div class="feature-copy"><span class="feature-index">02</span><h3>Find files in context.</h3><p>Search discovered entries by default, or choose Entire folder to traverse nested directories on demand. Completed discovery is cached briefly, and long scans can be cancelled.</p></div>
+          <div class="feature-copy"><span class="feature-index">02</span><h3>Find files in context.</h3><p>Search discovered entries by default, or choose Entire folder to traverse nested directories in saved batches. Progress is throttled, completed discovery is cached briefly, and long scans can be cancelled.</p></div>
         </article>
         <article class="feature-card">
           <div class="feature-visual preview-visual" aria-hidden="true">
@@ -208,6 +208,7 @@
         <div><div class="section-label"><span class="section-line"></span> 05 / Useful details</div><h2 id="faq-title">A little more<br>to know.</h2><p>Some details before you connect a folder.</p></div>
         <div class="faq-list">
           <details><summary>Which browsers does PocketFiles support?</summary><p>PocketFiles is a Manifest V3 extension for desktop Chromium browsers. The supplied manifest specifies Chrome 116 or later. The project guide also includes setup notes for Chrome and Edge.</p></details>
+          <details><summary>Does PocketFiles load every indexed file at startup?</summary><p>No. It restores the first 100 entries in the current directory, then fetches additional pages as you scroll. File metadata is fetched only for visible rows. Entire-folder discovery is a separate action.</p></details>
           <details><summary>Does PocketFiles upload or sync my files?</summary><p>The current project processes files locally and does not use a PocketFiles cloud service. Access is limited to folders you choose through the browser's folder picker. Review the security notes for the full data-handling description.</p></details>
           <details><summary>Do I need the Desktop Bridge?</summary><p>No. The bridge is only needed for the native operating-system file clipboard Copy action. Folder browsing, previews, Save, ZIP creation, and ZIP extraction work without it.</p></details>
           <details><summary>Which files can I preview?</summary><p>PocketFiles can preview images, PDFs, and common text-based files. Text-based previews are limited to 2 MB. Other file types can still be saved or dragged to supported destinations.</p></details>

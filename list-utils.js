@@ -1,6 +1,36 @@
-const compareRecords = (a, b) =>
+const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
+
+export const compareRecords = (a, b) =>
   Number(b.kind === 'directory') - Number(a.kind === 'directory') ||
-  String(a.name || '').localeCompare(String(b.name || ''));
+  compareText(String(a.name || '').toLocaleLowerCase(), String(b.name || '').toLocaleLowerCase()) ||
+  compareText(String(a.path || ''), String(b.path || ''));
+
+/** Merge a fetched page into resident rows without retaining duplicate paths. */
+export function mergeRecordPage(existing = [], incoming = []) {
+  if (!incoming.length) return existing;
+  const incomingByPath = new Map();
+  for (const record of incoming) incomingByPath.set(record.path, record);
+  const left = existing.filter((record) => !incomingByPath.has(record.path));
+  const right = [...incomingByPath.values()].sort(compareRecords);
+  const merged = [];
+  let leftIndex = 0;
+  let rightIndex = 0;
+
+  // Both inputs are ordered. Merge in linear time instead of re-sorting the
+  // entire resident list every time another page arrives during scrolling.
+  while (leftIndex < left.length && rightIndex < right.length) {
+    if (compareRecords(left[leftIndex], right[rightIndex]) <= 0) merged.push(left[leftIndex++]);
+    else merged.push(right[rightIndex++]);
+  }
+  while (leftIndex < left.length) merged.push(left[leftIndex++]);
+  while (rightIndex < right.length) merged.push(right[rightIndex++]);
+  return merged;
+}
+
+/** True when the user is close enough to the loaded tail to fetch another page. */
+export function shouldLoadNextPage({ scrollTop = 0, clientHeight = 0, scrollHeight = 0, threshold = 480 } = {}) {
+  return scrollTop + clientHeight >= Math.max(0, scrollHeight - threshold);
+}
 
 /** Build a reusable, sorted parent-directory -> direct-children lookup. */
 export function buildDirectoryChildrenIndex(records = []) {
