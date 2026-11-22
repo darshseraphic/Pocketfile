@@ -1,28 +1,46 @@
 import {
   deleteIndexRecords,
   deleteIndexRoot,
+  getDirectoryMetadata,
+  getDirectoryRecords,
   getIndexRecords,
   getStoredHandle,
   putIndexRecords,
-  setIndexMetadata,
+  setDirectoryMetadata,
+  deleteDirectorySubtree,
   setStoredHandle
 } from './index-db.js';
-import { reconcileDirectory } from './indexer.js';
+import { DEFAULT_DIRECTORY_RECONCILE_COOLDOWN_MS, indexDirectorySurface, shouldReconcileDirectory } from './indexer.js';
+import { buildDirectoryChildrenIndex, calculateVirtualWindow } from './list-utils.js';
 
 (() => {
   const $ = (selector) => document.querySelector(selector);
+  const MAX_DRAG_FILE_CACHE = 8;
   const state = {
     root: null,
     current: null,
     currentPath: [],
     records: [],
     recordMap: new Map(),
+    directoryChildren: new Map(),
+    visibleRecords: [],
+    lastRenderContext: null,
+    virtualContent: null,
+    virtualRangeKey: null,
+    listResizeObserver: null,
     rootId: null,
     permissionGranted: false,
     reconnecting: false,
     indexingPromise: null,
     indexingRootId: null,
+    directoryLoadPromises: new Map(),
+    directoryVersions: new Map(),
+    loadingDirectoryPath: null,
+    dragFileCache: new Map(),
+    dragFileLoads: new Map(),
+    dragFileCacheVersion: 0,
     searchWorker: null,
+    searchWorkerIndexed: false,
     searchRequestId: 0,
     searchQuery: '',
     searchResultQuery: null,
@@ -185,6 +203,7 @@ import { reconcileDirectory } from './indexer.js';
         try { sameRoot = await handle.isSameEntry(previousHandle); } catch (_) {}
       }
       state.rootId = sameRoot ? previousRootId : crypto.randomUUID();
+      clearDragFileCache();
       state.permissionGranted = true;
       state.root = handle;
       state.current = handle;
@@ -193,6 +212,11 @@ import { reconcileDirectory } from './indexer.js';
       if (!sameRoot) {
         state.records = [];
         state.recordMap.clear();
+        state.directoryChildren.clear();
+        state.visibleRecords = [];
+        state.virtualContent = null;
+        state.virtualRangeKey = null;
+        state.lastRenderContext = null;
         state.searchResults = [];
         state.searchResultQuery = null;
         $('#search-input').value = '';
@@ -301,6 +325,7 @@ import { reconcileDirectory } from './indexer.js';
     } catch (error) {
       console.warn('PocketFiles could not reconnect the saved folder:', describeError(error));
       state.permissionGranted = false;
+      clearDragFileCache();
       setScan(false);
       setConnected(false, 'Permission needed');
       setFolderActionLabel('Reconnect folder');
@@ -328,6 +353,7 @@ import { reconcileDirectory } from './indexer.js';
   function rebuildRecordMap(records) {
     state.records = sortRecords(records);
     state.recordMap = new Map(state.records.map((record) => [record.path, record]));
+    state.directoryChildren = buildDirectoryChildrenIndex(state.records);
   }
 
   function ensureSearchWorker() {
@@ -346,10 +372,14 @@ import { reconcileDirectory } from './indexer.js';
       worker.addEventListener('error', (error) => {
         console.warn('PocketFiles search worker failed; using the local fallback:', error);
         try { worker.terminate(); } catch (_) {}
-        if (state.searchWorker === worker) state.searchWorker = null;
+        if (state.searchWorker === worker) {
+          state.searchWorker = null;
+          state.searchWorkerIndexed = false;
+        }
         if (state.searchQuery) runSearchFallback(state.searchQuery, state.searchRequestId);
       });
       state.searchWorker = worker;
+      state.searchWorkerIndexed = false;
       return worker;
     } catch (error) {
       console.warn('PocketFiles could not start its search worker:', error);
@@ -358,35 +388,31 @@ import { reconcileDirectory } from './indexer.js';
   }
 
   function workerRecord(record) {
-    return { path: record.path, name: record.name };
+    return { path: record.path };
   }
 
-  function initializeSearchIndex(records) {
+  function resetSearchIndex(records = state.records) {
     state.searchResults = [];
     state.searchResultQuery = null;
-    const worker = ensureSearchWorker();
-    if (worker) {
-      worker.postMessage({
-        type: 'index',
-        records: records.map(workerRecord)
-      });
-    }
+    // Keep the worker lazy: rebuilding it is only necessary if the user has
+    // already searched during this side-panel session.
+    if (!state.searchWorker) return;
+    state.searchWorker.postMessage({ type: 'index', records: records.map(workerRecord) });
+    state.searchWorkerIndexed = true;
   }
 
   function updateSearchIndex(upsert = [], remove = []) {
-    const worker = ensureSearchWorker();
-    if (worker) {
-      worker.postMessage({
-        type: 'update',
-        upsert: upsert.map(workerRecord),
-        remove
-      });
-    }
+    if (!state.searchWorker || !state.searchWorkerIndexed) return;
+    state.searchWorker.postMessage({
+      type: 'update',
+      upsert: upsert.map(workerRecord),
+      remove
+    });
   }
 
   function runSearchFallback(query, requestId) {
     const normalized = query.toLocaleLowerCase();
-    const results = state.records.filter((record) => `${record.name} ${record.path}`.toLocaleLowerCase().includes(normalized));
+    const results = state.records.filter((record) => String(record.path || record.name || '').toLocaleLowerCase().includes(normalized));
     if (requestId !== state.searchRequestId) return;
     state.searchResults = results;
     state.searchResultQuery = query;
@@ -407,11 +433,66 @@ import { reconcileDirectory } from './indexer.js';
         runSearchFallback(query, requestId);
         return;
       }
+
+      // Build the worker index only on the first actual search. Worker messages
+      // are FIFO, so the query follows the initial index build safely.
+      if (!state.searchWorkerIndexed) {
+        worker.postMessage({ type: 'index', records: state.records.map(workerRecord) });
+        state.searchWorkerIndexed = true;
+      }
       worker.postMessage({ type: 'search', id: requestId, query });
     }, 45);
   }
 
-  async function indexRoot() {
+  function clearDragFileCache() {
+    state.dragFileCacheVersion++;
+    state.dragFileCache.clear();
+    state.dragFileLoads.clear();
+  }
+
+  async function prefetchDragFile(record) {
+    if (!record || record.kind !== 'file' || !state.permissionGranted) return null;
+    if (state.dragFileCache.has(record.path)) {
+      const cached = state.dragFileCache.get(record.path);
+      state.dragFileCache.delete(record.path);
+      state.dragFileCache.set(record.path, cached);
+      return cached;
+    }
+    if (state.dragFileLoads.has(record.path)) return state.dragFileLoads.get(record.path);
+
+    const cacheVersion = state.dragFileCacheVersion;
+    let load;
+    load = (async () => {
+      try {
+        const file = await record.handle.getFile();
+        const currentRecord = state.recordMap.get(record.path);
+        if (cacheVersion !== state.dragFileCacheVersion || currentRecord?.handle !== record.handle) return null;
+        state.dragFileCache.set(record.path, file);
+        while (state.dragFileCache.size > MAX_DRAG_FILE_CACHE) {
+          const oldestPath = state.dragFileCache.keys().next().value;
+          state.dragFileCache.delete(oldestPath);
+        }
+        return file;
+      } catch (error) {
+        console.debug(`PocketFiles could not prepare ${record.path} for dragging:`, error);
+        if ((error?.name === 'NotAllowedError' || error?.name === 'SecurityError') && state.permissionGranted) {
+          state.permissionGranted = false;
+          clearDragFileCache();
+          setConnected(false, 'Permission needed');
+          setFolderActionLabel('Reconnect folder');
+          setFooter(`${state.records.length.toLocaleString()} cached items · Reconnect to access files`);
+          toast('Folder permission is no longer available. Reconnect the folder and try again.');
+        }
+        return null;
+      } finally {
+        if (state.dragFileLoads.get(record.path) === load) state.dragFileLoads.delete(record.path);
+      }
+    })();
+    state.dragFileLoads.set(record.path, load);
+    return load;
+  }
+
+  async function indexRoot({ force = false } = {}) {
     if (!state.root) return;
 
     while (state.indexingPromise) {
@@ -430,22 +511,23 @@ import { reconcileDirectory } from './indexer.js';
 
     const operation = (async () => {
       try {
-        // Always hydrate the persisted catalogue before checking filesystem
-        // permission. Directory handles and metadata can be restored from
-        // IndexedDB even when Chrome has reset the permission to "prompt".
+        // Restore the saved catalogue first. The first filesystem operation
+        // after permission is available is limited to the currently open
+        // directory surface; descendants are never traversed automatically.
         const cachedRecords = await getIndexRecords(rootId);
         if (!isCurrentRoot()) return;
-        rebuildRecordMap(cachedRecords.map((record) => ({ ...record, file: null })));
-        initializeSearchIndex(state.records);
+        rebuildRecordMap(cachedRecords);
+        resetSearchIndex(state.records);
         const activeQuery = $('#search-input').value.trim();
         if (activeQuery) queueSearch(activeQuery);
+
         try {
           await resolveCurrentDirectory();
         } catch (_) {
           state.currentPath = [];
           state.current = rootHandle;
         }
-        $('#search-hint').textContent = `Search ${rootHandle.name} and its subfolders`;
+        $('#search-hint').textContent = 'Search previously discovered folders and files';
         render();
 
         let permission = 'denied';
@@ -458,12 +540,13 @@ import { reconcileDirectory } from './indexer.js';
         if (!isCurrentRoot()) return;
         if (permission !== 'granted') {
           state.permissionGranted = false;
+          clearDragFileCache();
           setConnected(false, 'Permission needed');
           setFolderActionLabel('Reconnect folder');
           setScan(false);
           setFooter(state.records.length
-            ? `${state.records.length.toLocaleString()} cached items · Reconnect to check for changes`
-            : 'Folder permission required to build the index');
+            ? `${state.records.length.toLocaleString()} cached items · Reconnect to access files`
+            : 'Folder permission required to discover its contents');
           if (!state.records.length) render();
           return;
         }
@@ -471,82 +554,28 @@ import { reconcileDirectory } from './indexer.js';
         state.permissionGranted = true;
         setConnected(true, rootHandle.name);
         if (!state.reconnecting) setFolderActionLabel('Change folder');
-        setFooter(state.records.length ? `${state.records.length.toLocaleString()} items cached · Checking for changes` : 'Building local index');
-        render();
-        setScan(true, `Checking ${rootHandle.name}…`);
-        const summary = await reconcileDirectory(rootHandle, cachedRecords, {
-          onBatch: async (batch) => {
-            await putIndexRecords(rootId, batch);
-          },
-          onProgress: (visited) => {
-            if (isCurrentRoot()) setScan(true, `Checking… ${visited.toLocaleString()} items visited`);
-          }
-        });
-
-        if (summary.deletedPaths.length) {
-          await deleteIndexRecords(rootId, summary.deletedPaths);
-        }
+        await resolveCurrentDirectory();
         if (!isCurrentRoot()) return;
-
-        rebuildRecordMap(summary.records);
-        updateSearchIndex(summary.changedRecords, summary.deletedPaths);
-        await setIndexMetadata(rootId, {
-          rootName: rootHandle.name,
-          lastReconciledAt: Date.now(),
-          recordCount: state.records.length,
-          skippedDirectories: summary.skippedDirectories,
-          skippedFiles: summary.skippedFiles,
-          schemaVersion: 1
+        await loadDirectorySurface(state.currentPath.join('/'), {
+          force,
+          directoryHandle: state.current
         });
-
-        state.currentPath = state.currentPath.filter(Boolean);
-        try {
-          await resolveCurrentDirectory();
-        } catch (pathError) {
-          console.warn('PocketFiles reset a stale folder location:', describeError(pathError));
-          state.currentPath = [];
-          state.current = rootHandle;
-        }
-
-        setScan(false);
-        const indexedCount = state.records.length.toLocaleString();
-        const skippedCount = summary.skippedDirectories + summary.skippedFiles;
-        setFooter(`${indexedCount} items indexed${skippedCount ? ` · ${skippedCount.toLocaleString()} unavailable` : ''}`);
-        $('#search-hint').textContent = `Search ${rootHandle.name} and its subfolders`;
-        if (skippedCount) {
-          toast(`Indexed ${indexedCount} items. ${skippedCount.toLocaleString()} unavailable entries were retained or skipped.`);
-        }
-
-        // Re-run an active query against the reconciled catalogue.
-        if ($('#search-input').value.trim()) queueSearch($('#search-input').value.trim());
-        render();
       } catch (error) {
         if (!isCurrentRoot()) return;
         const detail = describeError(error);
-        console.error('PocketFiles could not reconcile the selected folder:', detail, error);
+        console.error('PocketFiles could not restore or discover the selected folder:', detail, error);
         setScan(false);
-        setFooter('Index check failed');
+        setFooter('Folder discovery failed · Cached results preserved');
         if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') {
           state.permissionGranted = false;
+          clearDragFileCache();
           setConnected(false, 'Permission needed');
           setFolderActionLabel('Reconnect folder');
           toast('Folder access was denied. Reconnect the folder and grant permission.');
         } else if (error?.name === 'NotFoundError') {
-          toast('The selected folder is no longer available. Reconnect it and try again.');
+          toast('The selected folder or current location is no longer available. Return to the root folder and refresh.');
         } else {
-          toast(`Could not update the local index (${error?.name || 'filesystem error'}). Cached results were preserved.`);
-        }
-        // A scan can fail after one or more safe metadata batches have committed.
-        // Re-hydrate those committed records so the visible catalogue and worker agree.
-        try {
-          const savedRecords = await getIndexRecords(rootId);
-          if (!isCurrentRoot()) return;
-          rebuildRecordMap(savedRecords.map((record) => ({ ...record, file: null })));
-          initializeSearchIndex(state.records);
-          const activeQuery = $('#search-input').value.trim();
-          if (activeQuery) queueSearch(activeQuery);
-        } catch (storageError) {
-          console.warn('PocketFiles could not reload the last committed index:', storageError);
+          toast(`Could not discover this folder (${error?.name || 'filesystem error'}). Cached results were preserved.`);
         }
         render();
       }
@@ -564,9 +593,186 @@ import { reconcileDirectory } from './indexer.js';
   }
 
   async function refreshIndex() {
-    const activeIndexing = state.indexingPromise;
-    if (activeIndexing) await activeIndexing;
-    await indexRoot();
+    if (!state.root) return;
+    if (!state.permissionGranted) {
+      toast('Reconnect the folder before refreshing its contents.');
+      return;
+    }
+    const directoryPath = state.currentPath.join('/');
+    await loadDirectorySurface(directoryPath, { force: true, directoryHandle: state.current });
+  }
+
+  async function getDirectoryHandleForPath(relativePath = '') {
+    let handle = state.root;
+    if (!relativePath) return handle;
+    for (const part of relativePath.split('/').filter(Boolean)) {
+      handle = await handle.getDirectoryHandle(part);
+    }
+    return handle;
+  }
+
+  function invalidateDirectoryVersions(directoryPath) {
+    if (!directoryPath) return;
+    const prefix = `${directoryPath}/`;
+    const paths = new Set([directoryPath]);
+    for (const path of state.directoryVersions.keys()) {
+      if (path.startsWith(prefix)) paths.add(path);
+    }
+    for (const path of paths) state.directoryVersions.set(path, (state.directoryVersions.get(path) || 0) + 1);
+  }
+
+  function removeSubtreeFromMemory(directoryPath, includeSelf = false) {
+    if (!directoryPath) return [];
+    const prefix = `${directoryPath}/`;
+    const removed = [];
+    for (const path of [...state.recordMap.keys()]) {
+      if ((includeSelf && path === directoryPath) || path.startsWith(prefix)) {
+        state.recordMap.delete(path);
+        removed.push(path);
+      }
+    }
+    for (const path of [...state.directoryChildren.keys()]) {
+      if (path === directoryPath || path.startsWith(prefix)) state.directoryChildren.delete(path);
+    }
+    return removed;
+  }
+
+  async function loadDirectorySurface(relativePath = '', { force = false, directoryHandle = null } = {}) {
+    if (!state.root || !state.rootId) return;
+    const rootId = state.rootId;
+    const key = `${rootId}\u0000${relativePath}`;
+    const existing = state.directoryLoadPromises.get(key);
+    if (existing) {
+      await existing;
+      if (force && state.rootId === rootId) {
+        return loadDirectorySurface(relativePath, { force: true, directoryHandle });
+      }
+      return;
+    }
+
+    const isCurrentRoot = () => state.rootId === rootId;
+    const scanVersion = state.directoryVersions.get(relativePath) || 0;
+    const isCurrentDirectoryVersion = () => (state.directoryVersions.get(relativePath) || 0) === scanVersion;
+    const isVisibleDirectory = () => state.currentPath.join('/') === relativePath;
+    let task;
+    task = (async () => {
+      try {
+        if (!state.permissionGranted) return;
+
+        const handle = directoryHandle || await getDirectoryHandleForPath(relativePath);
+        const cachedRecords = await getDirectoryRecords(rootId, relativePath);
+        if (!isCurrentRoot()) return;
+
+        // Hydrate this surface from its own IndexedDB parentPath index. This
+        // also makes directory-level restoration independent of root scans.
+        for (const record of cachedRecords) state.recordMap.set(record.path, record);
+        state.directoryChildren.set(relativePath, sortRecords(cachedRecords));
+        state.records = sortRecords([...state.recordMap.values()]);
+        if (isVisibleDirectory()) render();
+
+        const metadata = await getDirectoryMetadata(rootId, relativePath);
+        if (!isCurrentRoot()) return;
+        if (!force && !shouldReconcileDirectory(metadata, Date.now(), DEFAULT_DIRECTORY_RECONCILE_COOLDOWN_MS)) {
+          if (isVisibleDirectory()) {
+            setScan(false);
+            setFooter(`${cachedRecords.length.toLocaleString()} items · Recently checked`);
+            render();
+          }
+          return;
+        }
+
+        if (isVisibleDirectory()) {
+          state.loadingDirectoryPath = relativePath;
+          setScan(true, `Discovering ${relativePath ? basename(relativePath) : state.root.name}…`);
+          setFooter(`Discovering ${relativePath ? basename(relativePath) : state.root.name}`);
+          render();
+        }
+
+        const summary = await indexDirectorySurface(handle, relativePath, cachedRecords, {
+          onProgress: (visited) => {
+            if (isVisibleDirectory()) {
+              setScan(true, `Discovering… ${visited.toLocaleString()} entries checked`);
+            }
+          }
+        });
+        if (!isCurrentRoot() || !isCurrentDirectoryVersion()) return;
+
+        const removedPaths = new Set(summary.deletedPaths);
+        for (const change of summary.subtreeDeletes) {
+          invalidateDirectoryVersions(change.path);
+          const removed = await deleteDirectorySubtree(rootId, change.path, {
+            includeSelf: change.includeSelf
+          });
+          for (const path of removed) removedPaths.add(path);
+          if (isCurrentRoot()) {
+            for (const path of removeSubtreeFromMemory(change.path, change.includeSelf)) removedPaths.add(path);
+          }
+        }
+
+        await deleteIndexRecords(rootId, summary.deletedPaths);
+        await putIndexRecords(rootId, summary.records);
+        await setDirectoryMetadata(rootId, relativePath, {
+          lastScannedAt: Date.now(),
+          entryCount: summary.records.length,
+          skippedFiles: summary.skippedFiles,
+          complete: summary.complete,
+          schemaVersion: 1
+        });
+        if (!isCurrentRoot()) return;
+
+        for (const path of summary.deletedPaths) state.recordMap.delete(path);
+        for (const record of summary.records) state.recordMap.set(record.path, record);
+        state.directoryChildren.set(relativePath, sortRecords(summary.records));
+        state.records = sortRecords([...state.recordMap.values()]);
+        for (const path of removedPaths) state.dragFileCache.delete(path);
+        updateSearchIndex(summary.records, [...removedPaths]);
+
+        const skippedCount = summary.skippedFiles;
+        if (isVisibleDirectory()) {
+          state.loadingDirectoryPath = null;
+          setScan(false);
+          setFooter(`${summary.records.length.toLocaleString()} items in this folder${skippedCount ? ` · ${skippedCount.toLocaleString()} limited metadata` : ''}`);
+          if (skippedCount) {
+            toast(`Discovered ${summary.records.length.toLocaleString()} entries. Some file details could not be read and will be retried.`);
+          }
+          if ($('#search-input').value.trim()) queueSearch($('#search-input').value.trim());
+          render();
+        }
+      } catch (error) {
+        if (!isCurrentRoot()) return;
+        if (isVisibleDirectory()) {
+          state.loadingDirectoryPath = null;
+          setScan(false);
+          setFooter('Directory check failed · Cached contents preserved');
+        }
+        if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') {
+          state.permissionGranted = false;
+          clearDragFileCache();
+          setConnected(false, 'Permission needed');
+          setFolderActionLabel('Reconnect folder');
+          toast('Folder permission is no longer available. Reconnect to continue browsing.');
+        } else if (error?.name === 'NotFoundError') {
+          toast('This folder is no longer available. Its cached contents were preserved.');
+        } else {
+          console.warn(`PocketFiles could not discover ${relativePath || 'the root folder'}:`, describeError(error));
+          toast('Could not update this folder. Its cached contents were preserved.');
+        }
+        if (isVisibleDirectory()) render();
+        throw error;
+      } finally {
+        if (isVisibleDirectory() && state.loadingDirectoryPath === relativePath) {
+          state.loadingDirectoryPath = null;
+          setScan(false);
+        }
+      }
+    })();
+
+    state.directoryLoadPromises.set(key, task);
+    try {
+      await task;
+    } finally {
+      if (state.directoryLoadPromises.get(key) === task) state.directoryLoadPromises.delete(key);
+    }
   }
 
   async function resolveCurrentDirectory() {
@@ -579,11 +785,33 @@ import { reconcileDirectory } from './indexer.js';
       return;
     }
 
-    let handle = state.root;
-    for (const part of state.currentPath) {
-      handle = await handle.getDirectoryHandle(part);
+    state.current = await getDirectoryHandleForPath(state.currentPath.join('/'));
+  }
+
+  async function navigateToDirectory(relativePath = '') {
+    state.currentPath = relativePath.split('/').filter(Boolean);
+    state.selected.clear();
+    state.view = 'all';
+    if ($('#search-input').value.trim()) {
+      $('#search-input').value = '';
+      queueSearch('');
     }
-    state.current = handle;
+    updateTabs();
+    try {
+      await resolveCurrentDirectory();
+    } catch (error) {
+      console.warn('PocketFiles could not open the requested directory:', describeError(error));
+      state.currentPath = [];
+      state.current = state.root;
+      toast('Could not open that folder. Its parent location is still available.');
+    }
+    render();
+    if (state.permissionGranted) {
+      try {
+        await loadDirectorySurface(state.currentPath.join('/'), { directoryHandle: state.current });
+      } catch (_) { /* The cached surface remains visible after a failed scan. */ }
+    }
+    render();
   }
 
   function folderSvg() { return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h4l2 2h6A2.5 2.5 0 0 1 20.5 9v8A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17V7Z"/><path d="M3.8 9.5h16.4"/></svg>'; }
@@ -603,16 +831,6 @@ import { reconcileDirectory } from './indexer.js';
       return `${index ? '<span class="crumb-sep">/</span>' : ''}<button class="crumb ${active ? 'current' : ''}" data-crumb-index="${index}" type="button" ${active ? 'aria-current="page"' : ''}>${escapeHTML(part)}</button>`;
     }).join('');
     $('#breadcrumbs').innerHTML = html;
-    $('#breadcrumbs').querySelectorAll('[data-crumb-index]').forEach((button) => button.addEventListener('click', async () => {
-      const index = Number(button.dataset.crumbIndex);
-      state.currentPath = state.currentPath.slice(0, Math.max(0, index));
-      state.selected.clear();
-      await resolveCurrentDirectory();
-      $('#search-input').value = '';
-      queueSearch('');
-      state.view = 'all';
-      updateTabs(); render();
-    }));
     $('#up-button').disabled = state.currentPath.length === 0 || state.view !== 'all' || Boolean($('#search-input').value.trim());
     $('#refresh-button').disabled = !state.root;
   }
@@ -621,16 +839,70 @@ import { reconcileDirectory } from './indexer.js';
     const query = $('#search-input').value.trim();
     let results;
     if (query) {
-      results = state.searchResultQuery === query ? state.searchResults : [];
+      results = state.searchResultQuery === query ? state.searchResults.slice() : [];
     } else if (state.view === 'recent') {
       results = state.recents.map((item) => state.recordMap.get(item.path)).filter(Boolean);
     } else if (state.view === 'favorites') {
       results = [...state.favorites].map((path) => state.recordMap.get(path)).filter(Boolean);
     } else {
       const currentKey = state.currentPath.join('/');
-      results = state.records.filter((record) => parentPath(record.path) === currentKey);
+      // This index is rebuilt alongside recordMap, so opening a folder reads
+      // only its direct children instead of filtering the whole catalogue.
+      return state.directoryChildren.get(currentKey) || [];
     }
-    return results.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name));
+    return sortRecords(results);
+  }
+
+  function getGridColumnCount(list) {
+    const availableWidth = Math.max(0, list.clientWidth - 18);
+    return Math.max(1, Math.floor((availableWidth + 7) / (145 + 7)));
+  }
+
+  function renderVirtualWindow(force = false) {
+    const list = $('#file-list');
+    const content = state.virtualContent;
+    const records = state.visibleRecords;
+    if (!content || !content.isConnected || !records.length) return;
+
+    const grid = state.grid;
+    const columns = grid ? getGridColumnCount(list) : 1;
+    const itemHeight = grid ? 116 : 52;
+    const rowGap = grid ? 7 : 0;
+    const window = calculateVirtualWindow({
+      count: records.length,
+      scrollTop: list.scrollTop,
+      viewportHeight: list.clientHeight,
+      itemHeight,
+      rowGap,
+      columns,
+      overscanRows: 4
+    });
+    const rangeKey = `${window.startIndex}:${window.endIndex}:${columns}:${grid}:${records.length}`;
+    if (!force && state.virtualRangeKey === rangeKey) return;
+    state.virtualRangeKey = rangeKey;
+
+    content.style.height = `${window.contentHeight}px`;
+    if (grid) {
+      content.style.display = 'grid';
+      content.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+      content.style.gridAutoRows = `${itemHeight}px`;
+      content.style.columnGap = `${rowGap}px`;
+      content.style.rowGap = `${rowGap}px`;
+    } else {
+      content.style.display = 'block';
+      content.style.gridTemplateColumns = '';
+      content.style.gridAutoRows = '';
+      content.style.columnGap = '';
+      content.style.rowGap = '';
+    }
+
+    const rows = [];
+    for (let index = window.startIndex; index < window.endIndex; index++) {
+      const record = records[index];
+      const row = renderRecord(record, index, records.length, grid, columns, itemHeight, rowGap);
+      rows.push(row);
+    }
+    content.innerHTML = rows.join('');
   }
 
   function render() {
@@ -638,36 +910,58 @@ import { reconcileDirectory } from './indexer.js';
     renderBreadcrumbs();
     const query = $('#search-input').value.trim();
     const records = getVisibleRecords();
-    $('#item-count').textContent = `${records.length} ${records.length === 1 ? 'item' : 'items'}`;
+    const list = $('#file-list');
+    const renderContext = `${state.rootId || ''}|${state.view}|${state.currentPath.join('/')}|${query}|${state.grid ? 'grid' : 'list'}`;
+    if (state.lastRenderContext !== renderContext) {
+      list.scrollTop = 0;
+      state.lastRenderContext = renderContext;
+      state.virtualRangeKey = null;
+    }
+    state.visibleRecords = records;
+    $('#item-count').textContent = `${records.length.toLocaleString()} ${records.length === 1 ? 'item' : 'items'}`;
     $('#selection-toolbar').hidden = state.selected.size === 0;
     $('#selection-count').textContent = `${state.selected.size} selected`;
     $('#extract-button').hidden = !(state.selected.size === 1 && extOf(basename([...state.selected][0])) === 'zip');
-    $('#file-list').classList.toggle('grid-layout', state.grid);
+    list.classList.toggle('grid-layout', state.grid);
     if (!records.length) {
       let title = 'No files here';
       let message = 'This folder is empty. Try another folder or search term.';
-      if (!state.permissionGranted && !state.records.length) {
+      const currentDirectoryPath = state.currentPath.join('/');
+      if (state.loadingDirectoryPath === currentDirectoryPath) {
+        title = 'Discovering folder…';
+        message = 'Reading this folder only. Nested folders are discovered when you open them.';
+      } else if (!state.permissionGranted && !state.records.length) {
         title = 'Folder access needed';
-        message = 'Reconnect your saved folder to build its local index. No files have been removed.';
-      } else if (query && state.searchResultQuery !== query) { title = 'Searching…'; message = 'Checking the local search index.'; }
-      else if (query) { title = 'No matches found'; message = `No files or folders match “${query}”. Try a shorter search.`; }
+        message = 'Reconnect your saved folder to discover its contents. No saved records have been removed.';
+      } else if (query && state.searchResultQuery !== query) { title = 'Searching…'; message = 'Checking previously discovered folders and files.'; }
+      else if (query) { title = 'No matches found'; message = `No discovered file or folder matches “${query}”. Open more folders to discover their contents.`; }
       else if (state.view === 'favorites') { title = 'No favorites yet'; message = 'Use the star beside a file or folder to keep it close.'; }
       else if (state.view === 'recent') { title = 'Nothing recent'; message = 'Files you preview or download will appear here.'; }
-      $('#file-list').innerHTML = `<div class="empty-state"><div class="empty-icon">${folderSvg()}</div><h2>${escapeHTML(title)}</h2><p>${escapeHTML(message)}</p></div>`;
+      list.innerHTML = `<div class="empty-state"><div class="empty-icon">${folderSvg()}</div><h2>${escapeHTML(title)}</h2><p>${escapeHTML(message)}</p></div>`;
+      state.virtualContent = null;
+      state.virtualRangeKey = null;
       return;
     }
-    $('#file-list').innerHTML = records.map((record) => renderRecord(record)).join('');
-    wireRows();
+
+    if (!state.virtualContent || !state.virtualContent.isConnected) {
+      list.innerHTML = '<div id="file-list-content" class="file-list-content" role="presentation"></div>';
+      state.virtualContent = $('#file-list-content');
+      state.virtualRangeKey = null;
+    }
+    renderVirtualWindow(true);
   }
 
-  function renderRecord(record) {
+  function renderRecord(record, absoluteIndex, totalCount, grid, columns, itemHeight, rowGap) {
     const isFolder = record.kind === 'directory';
     const ext = extOf(record.name);
     const favorite = state.favorites.has(record.path);
     const selected = state.selected.has(record.path);
-    const sizeText = isFolder ? 'Folder' : formatSize(record.size);
-    const metaText = isFolder ? 'Folder' : `${sizeText} · ${formatDate(record.modified)}`;
-    return `<article class="file-row ${selected ? 'selected' : ''}" role="listitem" data-path="${escapeHTML(record.path)}" draggable="${!isFolder && Boolean(record.file)}">
+    const sizeText = isFolder ? 'Folder' : record.size == null ? 'Details unavailable' : formatSize(record.size);
+    const metaText = isFolder ? 'Folder' : record.size == null ? sizeText : `${sizeText} · ${formatDate(record.modified)}`;
+    const positionStyle = grid
+      ? `grid-row:${Math.floor(absoluteIndex / columns) + 1};grid-column:${(absoluteIndex % columns) + 1}`
+      : `top:${absoluteIndex * (itemHeight + rowGap)}px`;
+    return `<article class="file-row ${selected ? 'selected' : ''}" role="listitem" aria-setsize="${totalCount}" aria-posinset="${absoluteIndex + 1}" data-path="${escapeHTML(record.path)}" style="${positionStyle}" draggable="${!isFolder}">
       <input class="file-select" type="checkbox" aria-label="Select ${escapeHTML(record.name)}" ${selected ? 'checked' : ''}>
       <button class="file-open" type="button" aria-label="${isFolder ? 'Open folder' : 'Preview file'} ${escapeHTML(record.name)}">
         <span class="file-icon ${isFolder ? 'folder' : ''}">${fileSvg(ext, isFolder)}</span>
@@ -680,49 +974,90 @@ import { reconcileDirectory } from './indexer.js';
     </article>`;
   }
 
-  function wireRows() {
-    $('#file-list').querySelectorAll('.file-row').forEach((row) => {
-      const path = row.dataset.path;
-      const record = state.recordMap.get(path);
-      row.querySelector('.file-select').addEventListener('change', (event) => {
-        if (event.target.checked) state.selected.add(path); else state.selected.delete(path);
-        render();
-      });
-      row.querySelector('.file-open').addEventListener('click', async () => {
-        if (record.kind === 'directory') {
-          state.currentPath = path.split('/');
-          state.selected.clear();
-          state.view = 'all'; updateTabs(); $('#search-input').value = '';
-          await resolveCurrentDirectory(); render();
-        } else await previewRecord(record);
-      });
-      row.querySelector('.favorite-button').addEventListener('click', async () => {
-        if (state.favorites.has(path)) state.favorites.delete(path); else state.favorites.add(path);
-        await persistFavorites(); render();
-      });
-      row.querySelector('.download-one')?.addEventListener('click', () => downloadRecord(record));
-      if (record.kind === 'file') {
-        row.addEventListener('dragstart', (event) => {
-          try {
-            // A cached record becomes draggable after reconciliation hydrates its File object.
-            if (!record.file) {
-              event.preventDefault();
-              toast(state.permissionGranted
-                ? 'This file is still being checked. Try dragging it again shortly.'
-                : 'Reconnect the folder before dragging files.');
-              return;
-            }
-            event.dataTransfer.effectAllowed = 'copy';
-            event.dataTransfer.items.add(record.file);
-            event.dataTransfer.setData('text/plain', record.name);
-            row.classList.add('dragging');
-          } catch (error) {
-            event.preventDefault(); toast('Could not prepare this file for dragging.');
-          }
-        });
-        row.addEventListener('dragend', () => row.classList.remove('dragging'));
+  function handleFileListChange(event) {
+    const checkbox = event.target.closest?.('.file-select');
+    if (!checkbox) return;
+    const row = checkbox.closest('.file-row');
+    const path = row?.dataset.path;
+    if (!path) return;
+    if (checkbox.checked) state.selected.add(path);
+    else state.selected.delete(path);
+    render();
+  }
+
+  async function handleFileListClick(event) {
+    const target = event.target.closest?.('button');
+    if (!target) return;
+    const row = target.closest('.file-row');
+    const path = row?.dataset.path;
+    if (!path) return;
+    const record = state.recordMap.get(path);
+    if (!record) return;
+
+    if (target.matches('.file-open')) {
+      if (record.kind === 'directory') {
+        await navigateToDirectory(path);
+      } else {
+        await previewRecord(record);
       }
-    });
+      return;
+    }
+
+    if (target.matches('.favorite-button')) {
+      if (state.favorites.has(path)) state.favorites.delete(path);
+      else state.favorites.add(path);
+      await persistFavorites();
+      render();
+      return;
+    }
+
+    if (target.matches('.download-one')) await downloadRecord(record);
+  }
+
+  function handleFileListPointerOver(event) {
+    const row = event.target.closest?.('.file-row');
+    if (!row || row.contains(event.relatedTarget)) return;
+    const record = state.recordMap.get(row.dataset.path);
+    if (record?.kind === 'file' && state.permissionGranted) void prefetchDragFile(record);
+  }
+
+  function handleFileListDragStart(event) {
+    const row = event.target.closest?.('.file-row');
+    if (!row || !row.draggable) return;
+    const path = row.dataset.path;
+    const record = state.recordMap.get(path);
+    if (!record || record.kind !== 'file') return;
+    try {
+      const file = state.dragFileCache.get(path);
+      if (!file) {
+        event.preventDefault();
+        if (state.permissionGranted) {
+          void prefetchDragFile(record);
+          toast('Preparing this file. Hover over it briefly, then try dragging again.');
+        } else {
+          toast('Reconnect the folder before dragging files.');
+        }
+        return;
+      }
+      state.dragFileCache.delete(path);
+      state.dragFileCache.set(path, file);
+      event.dataTransfer.effectAllowed = 'copy';
+      event.dataTransfer.items.add(file);
+      event.dataTransfer.setData('text/plain', record.name);
+      row.classList.add('dragging');
+    } catch (error) {
+      event.preventDefault();
+      toast('Could not prepare this file for dragging.');
+    }
+  }
+
+  function handleBreadcrumbClick(event) {
+    const button = event.target.closest?.('[data-crumb-index]');
+    if (!button) return;
+    const index = Number(button.dataset.crumbIndex);
+    if (!Number.isInteger(index)) return;
+    const nextPath = state.currentPath.slice(0, Math.max(0, index)).join('/');
+    void navigateToDirectory(nextPath);
   }
 
   function updateTabs() {
@@ -757,6 +1092,7 @@ import { reconcileDirectory } from './indexer.js';
     } catch (error) {
       if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') {
         state.permissionGranted = false;
+        clearDragFileCache();
         setConnected(false, 'Permission needed');
         setFolderActionLabel('Reconnect folder');
         setFooter(`${state.records.length.toLocaleString()} cached items · Reconnect to access files`);
@@ -810,6 +1146,7 @@ import { reconcileDirectory } from './indexer.js';
       console.error(error);
       if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') {
         state.permissionGranted = false;
+        clearDragFileCache();
         setConnected(false, 'Permission needed');
         setFolderActionLabel('Reconnect folder');
         setFooter(`${state.records.length.toLocaleString()} cached items · Reconnect to access files`);
@@ -1225,6 +1562,18 @@ import { reconcileDirectory } from './indexer.js';
       setTheme(nextTheme);
     });
     window.addEventListener('resize', updateTabs);
+    const fileList = $('#file-list');
+    fileList.addEventListener('scroll', () => renderVirtualWindow(false), { passive: true });
+    fileList.addEventListener('change', handleFileListChange);
+    fileList.addEventListener('click', handleFileListClick);
+    fileList.addEventListener('pointerover', handleFileListPointerOver);
+    fileList.addEventListener('dragstart', handleFileListDragStart);
+    fileList.addEventListener('dragend', (event) => event.target.closest?.('.file-row')?.classList.remove('dragging'));
+    $('#breadcrumbs').addEventListener('click', handleBreadcrumbClick);
+    if (typeof ResizeObserver !== 'undefined') {
+      state.listResizeObserver = new ResizeObserver(() => renderVirtualWindow(true));
+      state.listResizeObserver.observe(fileList);
+    }
     $('#search-input').addEventListener('input', (event) => {
       state.selected.clear();
       queueSearch(event.currentTarget.value.trim());
@@ -1240,8 +1589,8 @@ import { reconcileDirectory } from './indexer.js';
     document.querySelectorAll('.view-tab').forEach((button) => button.addEventListener('click', () => { state.view = button.dataset.view; state.selected.clear(); updateTabs(); render(); }));
     $('#up-button').addEventListener('click', async () => {
       if (!state.currentPath.length) return;
-      state.currentPath.pop(); state.selected.clear(); $('#search-input').value = ''; queueSearch('');
-      await resolveCurrentDirectory(); render();
+      const nextPath = state.currentPath.slice(0, -1).join('/');
+      await navigateToDirectory(nextPath);
     });
     $('#refresh-button').addEventListener('click', refreshIndex);
     $('#layout-button').addEventListener('click', () => { state.grid = !state.grid; $('#layout-button').setAttribute('aria-label', state.grid ? 'Switch to list layout' : 'Switch to grid layout'); render(); });

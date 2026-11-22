@@ -62,7 +62,11 @@ The bridge creates temporary copies in the operating system's `PocketFilesClipbo
 ## Troubleshooting
 
 - **Copy says the Desktop Bridge is missing:** Check that the installer used the current extension ID and the correct browser. Run it again if the extension ID or install location changed, then reload PocketFiles.
-- **The folder needs permission after a browser restart:** PocketFiles can still show the saved metadata catalogue. Select **Reconnect folder** to grant access to the previously selected folder and resume indexing. You do not normally need to select the folder again. If the saved handle is no longer valid, use **Change folder** to choose it again.
+
+- **A nested folder looks empty the first time you open it:** PocketFiles discovers only the current directory's immediate contents. Opening a nested folder triggers discovery of that folder; its own subfolders are not scanned until you open them.
+- **Search does not find a file in a folder you have never opened:** Search covers the locally discovered catalogue. Navigate into that folder once to add its contents to the searchable index.
+- **The folder needs permission after a browser restart:** PocketFiles can still show the saved metadata catalogue. Select **Reconnect folder** to grant access to the previously selected folder. You do not normally need to select the folder again. If the current directory was checked successfully within the last five minutes, its cached contents are reused; reopening it after that cooldown checks it again. Select **Refresh** to check that directory immediately. If the saved handle is no longer valid, use **Change folder** to choose it again.
+- **A file changed outside PocketFiles but is not listed yet:** Open its containing folder and select **Refresh** to check that directory immediately. Each directory has its own five-minute reuse window; the extension checks it again when the user reopens it after that window or selects Refresh.
 - **The folder is unavailable:** Reconnect it and grant read/write permission again.
 - **Python is not found:** Install Python 3 and enable the option to add it to `PATH`, then reopen PowerShell or Terminal.
 - **macOS Copy fails:** Install Xcode Command Line Tools if `swift` is unavailable.

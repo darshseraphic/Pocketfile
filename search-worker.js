@@ -1,5 +1,4 @@
 const documents = new Map();
-const pathTrigrams = new Map();
 const trigramPaths = new Map();
 
 function normalize(value) {
@@ -10,32 +9,32 @@ function getTrigrams(value) {
   const characters = [...value];
   const grams = new Set();
   for (let index = 0; index <= characters.length - 3; index++) {
-    grams.add(characters.slice(index, index + 3).join(''));
+    grams.add(characters[index] + characters[index + 1] + characters[index + 2]);
   }
-  return [...grams];
+  return grams;
 }
 
 function removeDocument(path) {
-  const previousGrams = pathTrigrams.get(path);
-  if (previousGrams) {
-    for (const gram of previousGrams) {
+  const previousText = documents.get(path);
+  if (previousText) {
+    // Recreate the small gram list only when a document changes or is removed.
+    // This avoids storing a second per-document copy of every trigram.
+    for (const gram of getTrigrams(previousText)) {
       const paths = trigramPaths.get(gram);
       paths?.delete(path);
       if (paths?.size === 0) trigramPaths.delete(gram);
     }
   }
-  pathTrigrams.delete(path);
   documents.delete(path);
 }
 
 function addDocument(record) {
   if (!record || typeof record.path !== 'string') return;
   removeDocument(record.path);
-  const searchableText = normalize(`${record.name || ''} ${record.path}`);
+  // The relative path already contains the file or directory name. Index it once.
+  const searchableText = normalize(record.path || record.name || '');
   documents.set(record.path, searchableText);
-  const grams = getTrigrams(searchableText);
-  pathTrigrams.set(record.path, grams);
-  for (const gram of grams) {
+  for (const gram of getTrigrams(searchableText)) {
     let paths = trigramPaths.get(gram);
     if (!paths) {
       paths = new Set();
@@ -54,15 +53,19 @@ function search(query) {
     candidates = documents.keys();
   } else {
     const grams = getTrigrams(normalizedQuery);
-    const postingLists = grams.map((gram) => trigramPaths.get(gram));
+    const postingLists = [...grams].map((gram) => trigramPaths.get(gram));
     if (postingLists.some((paths) => !paths?.size)) return [];
     postingLists.sort((a, b) => a.size - b.size);
-    candidates = postingLists[0];
-    for (let index = 1; index < postingLists.length; index++) {
+    // Intersect the smallest posting list in place. Avoid allocating a new
+    // array for every trigram, which becomes expensive on large catalogues.
+    candidates = new Set(postingLists[0]);
+    for (let index = 1; index < postingLists.length && candidates.size; index++) {
       const next = postingLists[index];
-      candidates = [...candidates].filter((path) => next.has(path));
-      if (!candidates.length) return [];
+      for (const path of candidates) {
+        if (!next.has(path)) candidates.delete(path);
+      }
     }
+    if (!candidates.size) return [];
   }
 
   const matches = [];
@@ -77,7 +80,6 @@ self.addEventListener('message', (event) => {
 
   if (message.type === 'index') {
     documents.clear();
-    pathTrigrams.clear();
     trigramPaths.clear();
     for (const record of message.records || []) addDocument(record);
     self.postMessage({ type: 'indexed', id: message.id, count: documents.size });
