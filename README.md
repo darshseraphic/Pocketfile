@@ -10,6 +10,7 @@ PocketFiles is a Manifest V3 extension for desktop Chromium browsers. It require
 
 - **Folder browsing:** connect a folder and browse its accessible subfolders.
 - **Search and navigation:** search file and folder names, use breadcrumbs, and switch between All files, Recent, and Favorites.
+- **Persistent local index:** restore the last catalogue quickly and reconcile additions, changes, and removals during folder checks.
 - **Flexible views:** browse in list or grid layout.
 - **File previews:** preview images, PDFs, and common text-based files up to 2 MB.
 - **Drag and drop:** drag files to supported upload fields or drop files into the connected folder.
@@ -35,7 +36,7 @@ Open PocketFiles and select **Connect folder**. Choose the folder you want to wo
 
 ### 2. Browse and find files
 
-PocketFiles indexes the selected folder and its accessible subfolders. Search by file or folder name, navigate with breadcrumbs, and switch between **All files**, **Recent**, and **Favorites**. Choose list or grid view to suit the task.
+PocketFiles keeps a local metadata index for the selected folder and its accessible subfolders. On later openings, the saved catalogue is displayed first while PocketFiles checks the folder and reconciles changed entries. If the browser asks for folder permission again after a restart, the cached catalogue remains available for browsing and search; select **Reconnect folder** to grant access and resume the check. Actions that read or write actual files remain unavailable until access is restored. Search by file or folder name, navigate with breadcrumbs, and switch between **All files**, **Recent**, and **Favorites**. Choose list or grid view to suit the task.
 
 ### 3. Preview and manage files
 
@@ -49,7 +50,7 @@ Browsing, previews, Save, and ZIP actions work without the Desktop Bridge. See t
 
 ### 5. Understand where data is stored
 
-The selected folder handle is stored in IndexedDB. Preferences such as theme, favorites, and recent items use Chrome's local extension storage. File browsing and processing take place locally in the extension.
+The selected folder handle and a local index of file and folder metadata are stored in IndexedDB. The index includes names, relative paths, entry types, file sizes, modification times, and browser-managed file or directory handles; it does not store file contents. Preferences such as theme, favorites, and recent items use Chrome's local extension storage. File browsing and processing take place locally in the extension.
 
 ## Try the sample files
 
@@ -82,7 +83,10 @@ The manifest specifies Chrome 116 or later. After changing extension files, retu
 | `manifest.json` | Manifest V3 configuration, browser version requirement, extension entry points, and permissions. |
 | `sidepanel.html` | Markup for the PocketFiles side panel. |
 | `sidepanel.css` | Layout, themes, and component styling. |
-| `sidepanel.js` | Folder access, indexing, search, navigation, previews, file actions, and local preferences. |
+| `sidepanel.js` | Folder access, indexing coordination, search, navigation, previews, file actions, and local preferences. |
+| `index-db.js` | Versioned IndexedDB storage for folder handles, persistent entry metadata, and index state. |
+| `indexer.js` | Directory reconciliation, metadata comparison, bounded file metadata reads, and stale-entry cleanup. |
+| `search-worker.js` | Background trigram search index with substring verification and short-query fallback. |
 | `background.js` | Configures the side panel to open from the extension toolbar action. |
 | `zip.js` | ZIP archive creation and extraction support. |
 | `icons/` | Extension icons and the project logo. |
@@ -97,7 +101,7 @@ The manifest specifies Chrome 116 or later. After changing extension files, retu
 
 ## Privacy and security notes
 
-PocketFiles requests the `storage`, `sidePanel`, and `nativeMessaging` extension permissions. It does not declare website host permissions. Folder access is granted through the browser's folder picker; PocketFiles stores the selected folder handle in IndexedDB and keeps preferences in extension-local storage.
+PocketFiles requests the `storage`, `sidePanel`, and `nativeMessaging` extension permissions. It does not declare website host permissions. Folder access is granted through the browser's folder picker; PocketFiles stores the selected folder handle and a metadata-only index in IndexedDB. The index does not contain file contents. Preferences remain in extension-local storage.
 
 The Desktop Bridge is optional. It communicates with the extension through Chromium Native Messaging and does not use the network. The extension and bridge process file operations locally. Review [`security.md`](security.md) before connecting folders or installing the bridge.
 

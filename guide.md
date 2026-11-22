@@ -62,6 +62,7 @@ The bridge creates temporary copies in the operating system's `PocketFilesClipbo
 ## Troubleshooting
 
 - **Copy says the Desktop Bridge is missing:** Check that the installer used the current extension ID and the correct browser. Run it again if the extension ID or install location changed, then reload PocketFiles.
+- **The folder needs permission after a browser restart:** PocketFiles can still show the saved metadata catalogue. Select **Reconnect folder** to grant access to the previously selected folder and resume indexing. You do not normally need to select the folder again. If the saved handle is no longer valid, use **Change folder** to choose it again.
 - **The folder is unavailable:** Reconnect it and grant read/write permission again.
 - **Python is not found:** Install Python 3 and enable the option to add it to `PATH`, then reopen PowerShell or Terminal.
 - **macOS Copy fails:** Install Xcode Command Line Tools if `swift` is unavailable.

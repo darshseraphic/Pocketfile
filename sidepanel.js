@@ -1,3 +1,14 @@
+import {
+  deleteIndexRecords,
+  deleteIndexRoot,
+  getIndexRecords,
+  getStoredHandle,
+  putIndexRecords,
+  setIndexMetadata,
+  setStoredHandle
+} from './index-db.js';
+import { reconcileDirectory } from './indexer.js';
+
 (() => {
   const $ = (selector) => document.querySelector(selector);
   const state = {
@@ -6,6 +17,17 @@
     currentPath: [],
     records: [],
     recordMap: new Map(),
+    rootId: null,
+    permissionGranted: false,
+    reconnecting: false,
+    indexingPromise: null,
+    indexingRootId: null,
+    searchWorker: null,
+    searchRequestId: 0,
+    searchQuery: '',
+    searchResultQuery: null,
+    searchResults: [],
+    searchDebounceTimer: null,
     selected: new Set(),
     favorites: new Set(),
     recents: [],
@@ -17,30 +39,8 @@
     themePreference: 'system'
   };
 
-  const dbPromise = new Promise((resolve, reject) => {
-    const request = indexedDB.open('pocketfiles-handles', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('handles');
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-
-  async function idbGet(key) {
-    const db = await dbPromise;
-    return new Promise((resolve, reject) => {
-      const request = db.transaction('handles', 'readonly').objectStore('handles').get(key);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-  }
-  async function idbSet(key, value) {
-    const db = await dbPromise;
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction('handles', 'readwrite');
-      tx.objectStore('handles').put(value, key);
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
-    });
-  }
+  async function idbGet(key) { return getStoredHandle(key); }
+  async function idbSet(key, value) { return setStoredHandle(key, value); }
 
   const escapeHTML = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
   const basename = (path) => path.split('/').filter(Boolean).pop() || path;
@@ -69,8 +69,38 @@
     el.querySelector('span').textContent = label;
   }
   function setScan(active, message = 'Indexing folder…') {
-    $('#scan-status').hidden = !active;
+    const status = $('#scan-status');
+    status.hidden = !active;
+    status.setAttribute('aria-busy', String(active));
     $('#scan-status-text').textContent = message;
+  }
+
+  function setReconnectBusy(active) {
+    for (const selector of ['#connect-button', '#empty-connect-button', '#choose-folder-button']) {
+      const button = $(selector);
+      if (!button) continue;
+      button.disabled = active;
+      if (active) button.setAttribute('aria-busy', 'true');
+      else button.removeAttribute('aria-busy');
+    }
+  }
+
+  function setFolderActionLabel(label) {
+    const button = $('#connect-button');
+    const text = button?.querySelector('span');
+    if (text) text.textContent = label;
+    if (button) button.setAttribute('aria-label', label);
+
+    const emptyButton = $('#empty-connect-button');
+    if (emptyButton) emptyButton.textContent = label === 'Reconnect folder' ? label : 'Choose a folder';
+
+    const chooseButton = $('#choose-folder-button');
+    if (chooseButton) chooseButton.hidden = label !== 'Reconnect folder';
+  }
+
+  function handleFolderAction() {
+    if (state.root && !state.permissionGranted) return reconnectSavedFolder();
+    return connectFolder();
   }
 
   function effectiveTheme() {
@@ -147,11 +177,41 @@
       const handle = await window.showDirectoryPicker({ id: 'pocketfiles-root', mode: 'readwrite' });
       const granted = await ensurePermission(handle, 'readwrite', true);
       if (!granted) { toast('Folder permission was not granted.'); return; }
+
+      const previousHandle = await idbGet('root');
+      const previousRootId = await idbGet('root-id');
+      let sameRoot = false;
+      if (previousHandle && previousRootId && typeof handle.isSameEntry === 'function') {
+        try { sameRoot = await handle.isSameEntry(previousHandle); } catch (_) {}
+      }
+      state.rootId = sameRoot ? previousRootId : crypto.randomUUID();
+      state.permissionGranted = true;
       state.root = handle;
+      state.current = handle;
       state.currentPath = [];
       state.selected.clear();
-      await idbSet('root', handle);
+      if (!sameRoot) {
+        state.records = [];
+        state.recordMap.clear();
+        state.searchResults = [];
+        state.searchResultQuery = null;
+        $('#search-input').value = '';
+        queueSearch('');
+        setScan(false);
+        setFooter('Loading local index');
+      }
+      setConnected(true, handle.name);
+      setFolderActionLabel('Change folder');
+      render();
+      await Promise.all([idbSet('root', handle), idbSet('root-id', state.rootId)]);
       await indexRoot();
+      if (previousRootId && previousRootId !== state.rootId) {
+        try {
+          await deleteIndexRoot(previousRootId);
+        } catch (cleanupError) {
+          console.warn('PocketFiles could not remove the previous folder index:', cleanupError);
+        }
+      }
       toast(`Connected ${handle.name}`);
     } catch (error) {
       if (error?.name !== 'AbortError') {
@@ -165,18 +225,91 @@
     try {
       const handle = await idbGet('root');
       if (!handle) return;
-      const granted = await ensurePermission(handle, 'readwrite', false);
-      if (!granted) {
-        state.root = handle;
-        setConnected(false, 'Permission needed');
-        renderWelcome('Folder access needs permission', 'Reconnect your folder to continue browsing. Your saved folder choice is still here.');
-        $('#connect-button span').textContent = 'Reconnect folder';
-        return;
+
+      state.rootId = await idbGet('root-id');
+      if (!state.rootId) {
+        state.rootId = crypto.randomUUID();
+        await idbSet('root-id', state.rootId);
       }
+
+      // Restore the saved handle and let indexRoot hydrate IndexedDB before it
+      // checks permission. A permission prompt must never hide the cached index.
       state.root = handle;
+      state.current = handle;
+      state.currentPath = [];
+      state.permissionGranted = false;
+      setConnected(false, 'Checking folder');
+      setFolderActionLabel('Reconnect folder');
       await indexRoot();
     } catch (error) {
       console.warn('Could not restore PocketFiles folder handle:', error);
+      setConnected(false, 'Folder unavailable');
+      setFooter('Saved folder could not be restored');
+    }
+  }
+
+  async function requestRootPermissionFromGesture() {
+    const handle = state.root;
+    if (!handle) return false;
+    if (state.permissionGranted) return true;
+
+    // This function is called directly by explicit user actions. Keep the
+    // requestPermission call ahead of any asynchronous storage or filesystem
+    // work so Chrome's transient user activation is still available.
+    if (typeof handle.requestPermission !== 'function') return false;
+    const permission = await handle.requestPermission({ mode: 'readwrite' });
+    if (permission !== 'granted') return false;
+
+    state.permissionGranted = true;
+    setConnected(true, handle.name);
+    setScan(true, `Connected to ${handle.name}. Preparing your files…`);
+    try { await resolveCurrentDirectory(); }
+    catch (_) { state.currentPath = []; state.current = handle; }
+    return true;
+  }
+
+  async function reconnectSavedFolder() {
+    const handle = state.root;
+    if (!handle) return connectFolder();
+    if (state.reconnecting) return;
+
+    // Give immediate feedback before requesting permission. Keep this setup
+    // synchronous so requestPermission still runs in the original click gesture.
+    state.reconnecting = true;
+    setReconnectBusy(true);
+    setFolderActionLabel('Connecting…');
+    setConnected(false, 'Connecting…');
+    setScan(true, `Connecting to ${handle.name}…`);
+    setFooter('Requesting folder access…');
+
+    try {
+      const granted = await requestRootPermissionFromGesture();
+      if (!granted) {
+        setScan(false);
+        setConnected(false, 'Permission needed');
+        setFolderActionLabel('Reconnect folder');
+        setFooter('Cached index · permission required to update');
+        toast('Folder access was not granted. Your saved index is still available.');
+        return;
+      }
+
+      setConnected(true, handle.name);
+      setScan(true, `Connected. Checking ${handle.name}…`);
+      setFooter(state.records.length ? 'Checking saved index' : 'Building local index');
+      await indexRoot();
+      if (state.permissionGranted) toast(`Reconnected ${handle.name}`);
+    } catch (error) {
+      console.warn('PocketFiles could not reconnect the saved folder:', describeError(error));
+      state.permissionGranted = false;
+      setScan(false);
+      setConnected(false, 'Permission needed');
+      setFolderActionLabel('Reconnect folder');
+      setFooter('Cached index · permission required to update');
+      toast('Could not reconnect the saved folder. You can choose it again.');
+    } finally {
+      state.reconnecting = false;
+      setFolderActionLabel(state.permissionGranted ? 'Change folder' : 'Reconnect folder');
+      setReconnectBusy(false);
     }
   }
 
@@ -188,115 +321,269 @@
     return `${name}: ${message}`;
   }
 
-  async function indexRoot() {
-    if (!state.root) return;
+  function sortRecords(records) {
+    return records.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name));
+  }
+
+  function rebuildRecordMap(records) {
+    state.records = sortRecords(records);
+    state.recordMap = new Map(state.records.map((record) => [record.path, record]));
+  }
+
+  function ensureSearchWorker() {
+    if (state.searchWorker) return state.searchWorker;
+    if (typeof Worker === 'undefined') return null;
+
     try {
-      const permitted = await ensurePermission(state.root, 'readwrite', true);
-      if (!permitted) {
-        setConnected(false, 'Permission needed');
-        toast('Please allow access to the selected folder.');
-        return;
-      }
-      state.records = [];
-      state.recordMap.clear();
-      setScan(true, `Indexing ${state.root.name}…`);
-      setFooter('Indexing');
-      setConnected(true, state.root.name);
-      $('#connect-button span').textContent = 'Change folder';
-
-      const scanSummary = await scanDirectory(state.root, '');
-      state.records.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name));
-      state.currentPath = state.currentPath.filter(Boolean);
-      try {
-        await resolveCurrentDirectory();
-      } catch (pathError) {
-        // The current folder may have been renamed or removed during the scan.
-        console.warn('PocketFiles reset a stale folder location:', describeError(pathError));
-        state.currentPath = [];
-        state.current = state.root;
-      }
-
-      setScan(false);
-      const indexedCount = state.records.length.toLocaleString();
-      const skippedCount = scanSummary.skippedDirectories + scanSummary.skippedFiles;
-      setFooter(`${indexedCount} items indexed${skippedCount ? ` · ${skippedCount.toLocaleString()} skipped` : ''}`);
-      $('#search-hint').textContent = `Search ${state.root.name} and its subfolders`;
-      if (skippedCount) {
-        toast(`Indexed ${indexedCount} items. ${skippedCount.toLocaleString()} unavailable entries were skipped.`);
-      }
-      render();
+      const worker = new Worker(new URL('./search-worker.js', import.meta.url), { type: 'module' });
+      worker.addEventListener('message', (event) => {
+        const message = event.data || {};
+        if (message.type !== 'results' || message.id !== state.searchRequestId) return;
+        state.searchResults = (message.paths || []).map((path) => state.recordMap.get(path)).filter(Boolean);
+        state.searchResultQuery = state.searchQuery;
+        render();
+      });
+      worker.addEventListener('error', (error) => {
+        console.warn('PocketFiles search worker failed; using the local fallback:', error);
+        try { worker.terminate(); } catch (_) {}
+        if (state.searchWorker === worker) state.searchWorker = null;
+        if (state.searchQuery) runSearchFallback(state.searchQuery, state.searchRequestId);
+      });
+      state.searchWorker = worker;
+      return worker;
     } catch (error) {
-      const detail = describeError(error);
-      console.error('PocketFiles could not index the selected folder:', detail, error);
-      setScan(false);
-      setFooter('Indexing failed');
-      if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') {
-        toast('Folder access was denied. Reconnect the folder and grant permission.');
-      } else if (error?.name === 'NotFoundError') {
-        toast('The selected folder is no longer available. Reconnect it and try again.');
-      } else {
-        toast(`Could not index the selected folder (${error?.name || 'filesystem error'}). Reconnect it and try again.`);
-      }
-      render();
+      console.warn('PocketFiles could not start its search worker:', error);
+      return null;
     }
   }
 
-  async function scanDirectory(directory, relativePath = '') {
-    // Use an iterative walk: no artificial file-count or folder-depth limit.
-    // A denied or stale nested directory is skipped without aborting the root scan.
-    const pending = [{ directory, relativePath, isRoot: true }];
-    let skippedDirectories = 0;
-    let skippedFiles = 0;
+  function workerRecord(record) {
+    return { path: record.path, name: record.name };
+  }
 
-    while (pending.length) {
-      const current = pending.pop();
-      try {
-        for await (const [name, handle] of current.directory.entries()) {
-          const path = current.relativePath ? `${current.relativePath}/${name}` : name;
-          if (handle.kind === 'directory') {
-            const record = { name, path, kind: 'directory', size: null, modified: null, handle };
-            state.records.push(record);
-            state.recordMap.set(path, record);
-            pending.push({ directory: handle, relativePath: path, isRoot: false });
-          } else {
-            try {
-              const file = await handle.getFile();
-              const record = { name, path, kind: 'file', size: file.size, modified: file.lastModified, type: file.type, handle, file };
-              state.records.push(record);
-              state.recordMap.set(path, record);
-            } catch (error) {
-              skippedFiles++;
-              console.debug(`PocketFiles skipped unavailable file ${path}:`, describeError(error));
-            }
-          }
+  function initializeSearchIndex(records) {
+    state.searchResults = [];
+    state.searchResultQuery = null;
+    const worker = ensureSearchWorker();
+    if (worker) {
+      worker.postMessage({
+        type: 'index',
+        records: records.map(workerRecord)
+      });
+    }
+  }
 
-          if (state.records.length % 250 === 0) {
-            setScan(true, `Indexing… ${state.records.length.toLocaleString()} items`);
-          }
-        }
-      } catch (error) {
-        if (current.isRoot) throw error;
-        skippedDirectories++;
-        console.debug(`PocketFiles skipped unreadable folder ${current.relativePath}:`, describeError(error));
+  function updateSearchIndex(upsert = [], remove = []) {
+    const worker = ensureSearchWorker();
+    if (worker) {
+      worker.postMessage({
+        type: 'update',
+        upsert: upsert.map(workerRecord),
+        remove
+      });
+    }
+  }
+
+  function runSearchFallback(query, requestId) {
+    const normalized = query.toLocaleLowerCase();
+    const results = state.records.filter((record) => `${record.name} ${record.path}`.toLocaleLowerCase().includes(normalized));
+    if (requestId !== state.searchRequestId) return;
+    state.searchResults = results;
+    state.searchResultQuery = query;
+    render();
+  }
+
+  function queueSearch(query) {
+    state.searchQuery = query;
+    const requestId = ++state.searchRequestId;
+    state.searchResults = [];
+    state.searchResultQuery = query ? null : '';
+    if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
+    if (!query) return;
+
+    state.searchDebounceTimer = setTimeout(() => {
+      const worker = ensureSearchWorker();
+      if (!worker) {
+        runSearchFallback(query, requestId);
+        return;
       }
+      worker.postMessage({ type: 'search', id: requestId, query });
+    }, 45);
+  }
+
+  async function indexRoot() {
+    if (!state.root) return;
+
+    while (state.indexingPromise) {
+      if (state.indexingRootId === state.rootId) return state.indexingPromise;
+      const activeIndexing = state.indexingPromise;
+      await activeIndexing;
     }
 
-    return { skippedDirectories, skippedFiles };
+    const rootHandle = state.root;
+    if (!state.rootId) {
+      state.rootId = crypto.randomUUID();
+      await idbSet('root-id', state.rootId);
+    }
+    const rootId = state.rootId;
+    const isCurrentRoot = () => state.rootId === rootId;
+
+    const operation = (async () => {
+      try {
+        // Always hydrate the persisted catalogue before checking filesystem
+        // permission. Directory handles and metadata can be restored from
+        // IndexedDB even when Chrome has reset the permission to "prompt".
+        const cachedRecords = await getIndexRecords(rootId);
+        if (!isCurrentRoot()) return;
+        rebuildRecordMap(cachedRecords.map((record) => ({ ...record, file: null })));
+        initializeSearchIndex(state.records);
+        const activeQuery = $('#search-input').value.trim();
+        if (activeQuery) queueSearch(activeQuery);
+        try {
+          await resolveCurrentDirectory();
+        } catch (_) {
+          state.currentPath = [];
+          state.current = rootHandle;
+        }
+        $('#search-hint').textContent = `Search ${rootHandle.name} and its subfolders`;
+        render();
+
+        let permission = 'denied';
+        try {
+          permission = await rootHandle.queryPermission({ mode: 'readwrite' });
+        } catch (permissionError) {
+          console.debug('PocketFiles could not query the saved folder permission:', permissionError);
+        }
+
+        if (!isCurrentRoot()) return;
+        if (permission !== 'granted') {
+          state.permissionGranted = false;
+          setConnected(false, 'Permission needed');
+          setFolderActionLabel('Reconnect folder');
+          setScan(false);
+          setFooter(state.records.length
+            ? `${state.records.length.toLocaleString()} cached items · Reconnect to check for changes`
+            : 'Folder permission required to build the index');
+          if (!state.records.length) render();
+          return;
+        }
+
+        state.permissionGranted = true;
+        setConnected(true, rootHandle.name);
+        if (!state.reconnecting) setFolderActionLabel('Change folder');
+        setFooter(state.records.length ? `${state.records.length.toLocaleString()} items cached · Checking for changes` : 'Building local index');
+        render();
+        setScan(true, `Checking ${rootHandle.name}…`);
+        const summary = await reconcileDirectory(rootHandle, cachedRecords, {
+          onBatch: async (batch) => {
+            await putIndexRecords(rootId, batch);
+          },
+          onProgress: (visited) => {
+            if (isCurrentRoot()) setScan(true, `Checking… ${visited.toLocaleString()} items visited`);
+          }
+        });
+
+        if (summary.deletedPaths.length) {
+          await deleteIndexRecords(rootId, summary.deletedPaths);
+        }
+        if (!isCurrentRoot()) return;
+
+        rebuildRecordMap(summary.records);
+        updateSearchIndex(summary.changedRecords, summary.deletedPaths);
+        await setIndexMetadata(rootId, {
+          rootName: rootHandle.name,
+          lastReconciledAt: Date.now(),
+          recordCount: state.records.length,
+          skippedDirectories: summary.skippedDirectories,
+          skippedFiles: summary.skippedFiles,
+          schemaVersion: 1
+        });
+
+        state.currentPath = state.currentPath.filter(Boolean);
+        try {
+          await resolveCurrentDirectory();
+        } catch (pathError) {
+          console.warn('PocketFiles reset a stale folder location:', describeError(pathError));
+          state.currentPath = [];
+          state.current = rootHandle;
+        }
+
+        setScan(false);
+        const indexedCount = state.records.length.toLocaleString();
+        const skippedCount = summary.skippedDirectories + summary.skippedFiles;
+        setFooter(`${indexedCount} items indexed${skippedCount ? ` · ${skippedCount.toLocaleString()} unavailable` : ''}`);
+        $('#search-hint').textContent = `Search ${rootHandle.name} and its subfolders`;
+        if (skippedCount) {
+          toast(`Indexed ${indexedCount} items. ${skippedCount.toLocaleString()} unavailable entries were retained or skipped.`);
+        }
+
+        // Re-run an active query against the reconciled catalogue.
+        if ($('#search-input').value.trim()) queueSearch($('#search-input').value.trim());
+        render();
+      } catch (error) {
+        if (!isCurrentRoot()) return;
+        const detail = describeError(error);
+        console.error('PocketFiles could not reconcile the selected folder:', detail, error);
+        setScan(false);
+        setFooter('Index check failed');
+        if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') {
+          state.permissionGranted = false;
+          setConnected(false, 'Permission needed');
+          setFolderActionLabel('Reconnect folder');
+          toast('Folder access was denied. Reconnect the folder and grant permission.');
+        } else if (error?.name === 'NotFoundError') {
+          toast('The selected folder is no longer available. Reconnect it and try again.');
+        } else {
+          toast(`Could not update the local index (${error?.name || 'filesystem error'}). Cached results were preserved.`);
+        }
+        // A scan can fail after one or more safe metadata batches have committed.
+        // Re-hydrate those committed records so the visible catalogue and worker agree.
+        try {
+          const savedRecords = await getIndexRecords(rootId);
+          if (!isCurrentRoot()) return;
+          rebuildRecordMap(savedRecords.map((record) => ({ ...record, file: null })));
+          initializeSearchIndex(state.records);
+          const activeQuery = $('#search-input').value.trim();
+          if (activeQuery) queueSearch(activeQuery);
+        } catch (storageError) {
+          console.warn('PocketFiles could not reload the last committed index:', storageError);
+        }
+        render();
+      }
+    })();
+
+    const trackedOperation = operation.finally(() => {
+      if (state.indexingPromise === trackedOperation) {
+        state.indexingPromise = null;
+        state.indexingRootId = null;
+      }
+    });
+    state.indexingPromise = trackedOperation;
+    state.indexingRootId = rootId;
+    return trackedOperation;
+  }
+
+  async function refreshIndex() {
+    const activeIndexing = state.indexingPromise;
+    if (activeIndexing) await activeIndexing;
+    await indexRoot();
   }
 
   async function resolveCurrentDirectory() {
+    if (!state.root) return;
+
+    if (!state.permissionGranted && state.currentPath.length) {
+      const cachedPath = state.currentPath.join('/');
+      const cachedDirectory = state.recordMap.get(cachedPath);
+      state.current = cachedDirectory?.kind === 'directory' ? cachedDirectory.handle : state.root;
+      return;
+    }
+
     let handle = state.root;
     for (const part of state.currentPath) {
       handle = await handle.getDirectoryHandle(part);
     }
     state.current = handle;
-  }
-
-  function renderWelcome(title, message) {
-    $('#file-list').innerHTML = `<div class="empty-state"><div class="empty-icon">${folderSvg()}</div><h2>${escapeHTML(title)}</h2><p>${escapeHTML(message)}</p><button class="button button-secondary" id="empty-connect-button" type="button">Choose a folder</button></div>`;
-    $('#empty-connect-button')?.addEventListener('click', connectFolder);
-    $('#item-count').textContent = '—';
-    $('#breadcrumbs').innerHTML = '<span class="crumb-muted">No folder selected</span>';
   }
 
   function folderSvg() { return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h4l2 2h6A2.5 2.5 0 0 1 20.5 9v8A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17V7Z"/><path d="M3.8 9.5h16.4"/></svg>'; }
@@ -322,6 +609,7 @@
       state.selected.clear();
       await resolveCurrentDirectory();
       $('#search-input').value = '';
+      queueSearch('');
       state.view = 'all';
       updateTabs(); render();
     }));
@@ -330,10 +618,10 @@
   }
 
   function getVisibleRecords() {
-    const query = $('#search-input').value.trim().toLocaleLowerCase();
+    const query = $('#search-input').value.trim();
     let results;
     if (query) {
-      results = state.records.filter((record) => `${record.name} ${record.path}`.toLocaleLowerCase().includes(query));
+      results = state.searchResultQuery === query ? state.searchResults : [];
     } else if (state.view === 'recent') {
       results = state.recents.map((item) => state.recordMap.get(item.path)).filter(Boolean);
     } else if (state.view === 'favorites') {
@@ -358,7 +646,11 @@
     if (!records.length) {
       let title = 'No files here';
       let message = 'This folder is empty. Try another folder or search term.';
-      if (query) { title = 'No matches found'; message = `No files or folders match “${query}”. Try a shorter search.`; }
+      if (!state.permissionGranted && !state.records.length) {
+        title = 'Folder access needed';
+        message = 'Reconnect your saved folder to build its local index. No files have been removed.';
+      } else if (query && state.searchResultQuery !== query) { title = 'Searching…'; message = 'Checking the local search index.'; }
+      else if (query) { title = 'No matches found'; message = `No files or folders match “${query}”. Try a shorter search.`; }
       else if (state.view === 'favorites') { title = 'No favorites yet'; message = 'Use the star beside a file or folder to keep it close.'; }
       else if (state.view === 'recent') { title = 'Nothing recent'; message = 'Files you preview or download will appear here.'; }
       $('#file-list').innerHTML = `<div class="empty-state"><div class="empty-icon">${folderSvg()}</div><h2>${escapeHTML(title)}</h2><p>${escapeHTML(message)}</p></div>`;
@@ -375,7 +667,7 @@
     const selected = state.selected.has(record.path);
     const sizeText = isFolder ? 'Folder' : formatSize(record.size);
     const metaText = isFolder ? 'Folder' : `${sizeText} · ${formatDate(record.modified)}`;
-    return `<article class="file-row ${selected ? 'selected' : ''}" role="listitem" data-path="${escapeHTML(record.path)}" draggable="${!isFolder}">
+    return `<article class="file-row ${selected ? 'selected' : ''}" role="listitem" data-path="${escapeHTML(record.path)}" draggable="${!isFolder && Boolean(record.file)}">
       <input class="file-select" type="checkbox" aria-label="Select ${escapeHTML(record.name)}" ${selected ? 'checked' : ''}>
       <button class="file-open" type="button" aria-label="${isFolder ? 'Open folder' : 'Preview file'} ${escapeHTML(record.name)}">
         <span class="file-icon ${isFolder ? 'folder' : ''}">${fileSvg(ext, isFolder)}</span>
@@ -412,7 +704,14 @@
       if (record.kind === 'file') {
         row.addEventListener('dragstart', (event) => {
           try {
-            // Cache the File during indexing so it can be attached during the synchronous dragstart event.
+            // A cached record becomes draggable after reconciliation hydrates its File object.
+            if (!record.file) {
+              event.preventDefault();
+              toast(state.permissionGranted
+                ? 'This file is still being checked. Try dragging it again shortly.'
+                : 'Reconnect the folder before dragging files.');
+              return;
+            }
             event.dataTransfer.effectAllowed = 'copy';
             event.dataTransfer.items.add(record.file);
             event.dataTransfer.setData('text/plain', record.name);
@@ -448,7 +747,26 @@
   }
 
   async function previewRecord(record) {
-    const file = await record.handle.getFile();
+    if (!state.permissionGranted) {
+      toast('Reconnect the folder before opening files. Your saved catalogue is still available.');
+      return;
+    }
+    let file;
+    try {
+      file = await record.handle.getFile();
+    } catch (error) {
+      if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') {
+        state.permissionGranted = false;
+        setConnected(false, 'Permission needed');
+        setFolderActionLabel('Reconnect folder');
+        setFooter(`${state.records.length.toLocaleString()} cached items · Reconnect to access files`);
+        toast('Folder permission is no longer available. Reconnect the folder and try again.');
+      } else {
+        console.warn('PocketFiles could not open the selected file:', describeError(error));
+        toast('Could not open this file.');
+      }
+      return;
+    }
     await markRecent(record);
     state.activePreview = { record, file };
     $('#preview-name').textContent = file.name;
@@ -480,11 +798,26 @@
   }
   async function downloadRecord(record) {
     try {
+      if (!state.permissionGranted) {
+        toast('Reconnect the folder before downloading files.');
+        return;
+      }
       const file = await record.handle.getFile();
       saveBlob(file, file.name);
       await markRecent(record);
       toast(`Preparing ${file.name}`);
-    } catch (error) { console.error(error); toast('Could not download this file.'); }
+    } catch (error) {
+      console.error(error);
+      if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') {
+        state.permissionGranted = false;
+        setConnected(false, 'Permission needed');
+        setFolderActionLabel('Reconnect folder');
+        setFooter(`${state.records.length.toLocaleString()} cached items · Reconnect to access files`);
+        toast('Folder permission is no longer available. Reconnect the folder and try again.');
+      } else {
+        toast('Could not download this file.');
+      }
+    }
   }
 
   async function collectFiles(handle, basePath, output) {
@@ -689,6 +1022,10 @@
 
   async function copySelectionToClipboard() {
     if (!state.selected.size) return;
+    if (!state.permissionGranted) {
+      toast('Reconnect the folder before copying files.');
+      return;
+    }
     const button = $('#copy-files-button');
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
@@ -767,6 +1104,10 @@
 
   async function compressSelection() {
     if (!state.selected.size) return;
+    if (!state.permissionGranted) {
+      toast('Reconnect the folder before creating an archive.');
+      return;
+    }
     const button = $('#compress-button'); button.disabled = true; button.setAttribute('aria-busy', 'true');
     setFooter('Creating ZIP');
     try {
@@ -810,7 +1151,7 @@
     if (!record || record.kind !== 'file') return;
     const button = $('#extract-button'); button.disabled = true; button.setAttribute('aria-busy', 'true');
     try {
-      if (!(await ensurePermission(state.current, 'readwrite', true))) throw new Error('Folder write permission is needed.');
+      if (!state.permissionGranted) throw new Error('Reconnect the folder before extracting an archive.');
       const file = await record.handle.getFile();
       const entries = await window.PocketZip.readZip(file);
       let extracted = 0;
@@ -819,7 +1160,7 @@
         if (!entry.isDirectory) extracted++;
       }
       toast(`Extracted ${extracted} files into ${state.current.name}`);
-      await indexRoot();
+      await refreshIndex();
     } catch (error) { console.error(error); toast(`Could not extract ZIP: ${error.message || 'unknown error'}`); }
     finally { button.disabled = false; button.removeAttribute('aria-busy'); }
   }
@@ -836,7 +1177,7 @@
 
   async function writeDroppedFiles(files) {
     if (!state.current || !files.length) return;
-    if (!(await ensurePermission(state.current, 'readwrite', true))) { toast('Write permission is needed to add files.'); return; }
+    if (!state.permissionGranted) { toast('Reconnect the folder before adding files.'); return; }
     let saved = 0;
     for (const file of files) {
       const handle = await state.current.getFileHandle(file.name, { create: true });
@@ -846,7 +1187,7 @@
       saved++;
     }
     toast(`Added ${saved} ${saved === 1 ? 'file' : 'files'}`);
-    await indexRoot();
+    await refreshIndex();
   }
 
   function setupDropTarget() {
@@ -876,22 +1217,33 @@
   }
 
   function bindEvents() {
-    $('#connect-button').addEventListener('click', connectFolder);
-    $('#empty-connect-button')?.addEventListener('click', connectFolder);
+    $('#connect-button').addEventListener('click', handleFolderAction);
+    $('#choose-folder-button')?.addEventListener('click', connectFolder);
+    $('#empty-connect-button')?.addEventListener('click', handleFolderAction);
     $('#theme-toggle').addEventListener('click', () => {
       const nextTheme = effectiveTheme() === 'dark' ? 'light' : 'dark';
       setTheme(nextTheme);
     });
     window.addEventListener('resize', updateTabs);
-    $('#search-input').addEventListener('input', () => { state.selected.clear(); render(); });
-    $('#search-input').addEventListener('keydown', (event) => { if (event.key === 'Escape') { event.currentTarget.value = ''; render(); } });
+    $('#search-input').addEventListener('input', (event) => {
+      state.selected.clear();
+      queueSearch(event.currentTarget.value.trim());
+      render();
+    });
+    $('#search-input').addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.currentTarget.value = '';
+        queueSearch('');
+        render();
+      }
+    });
     document.querySelectorAll('.view-tab').forEach((button) => button.addEventListener('click', () => { state.view = button.dataset.view; state.selected.clear(); updateTabs(); render(); }));
     $('#up-button').addEventListener('click', async () => {
       if (!state.currentPath.length) return;
-      state.currentPath.pop(); state.selected.clear(); $('#search-input').value = '';
+      state.currentPath.pop(); state.selected.clear(); $('#search-input').value = ''; queueSearch('');
       await resolveCurrentDirectory(); render();
     });
-    $('#refresh-button').addEventListener('click', indexRoot);
+    $('#refresh-button').addEventListener('click', refreshIndex);
     $('#layout-button').addEventListener('click', () => { state.grid = !state.grid; $('#layout-button').setAttribute('aria-label', state.grid ? 'Switch to list layout' : 'Switch to grid layout'); render(); });
     $('#compress-button').addEventListener('click', compressSelection);
     $('#copy-files-button').addEventListener('click', copySelectionToClipboard);
@@ -904,7 +1256,7 @@
     $('#preview-download').addEventListener('click', () => { if (state.activePreview) saveBlob(state.activePreview.file, state.activePreview.file.name); });
     document.addEventListener('keydown', (event) => {
       if (event.key === '/' && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) && !$('#preview-dialog').open) { event.preventDefault(); $('#search-input').focus(); }
-      if (event.key === 'Escape' && !$('#preview-dialog').open && $('#search-input').value) { $('#search-input').value = ''; render(); }
+      if (event.key === 'Escape' && !$('#preview-dialog').open && $('#search-input').value) { $('#search-input').value = ''; queueSearch(''); render(); }
     });
     setupDropTarget();
   }

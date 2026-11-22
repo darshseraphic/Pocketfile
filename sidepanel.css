@@ -111,10 +111,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 main { display: flex; flex: 1 1 auto; min-height: 0; flex-direction: column; gap: 11px; overflow: hidden; }
 .intro-row, .search-section, .view-tabs, .quick-note { flex: 0 0 auto; }
 .intro-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 1px 1px 0; }
+.folder-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.folder-actions [hidden] { display: none; }
+.folder-actions #choose-folder-button { padding: 0 8px; }
 h1 { margin: 0; font-size: 23px; line-height: 1.08; letter-spacing: -.8px; font-weight: 680; }
 .button { min-height: 37px; border: 1px solid transparent; border-radius: 12px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-size: 11px; font-weight: 650; cursor: pointer; transition: background 150ms, border-color 150ms, transform 150ms, opacity 150ms; white-space: nowrap; }
 .button svg { width: 15px; height: 15px; }
 .button:active { transform: translateY(1px); }
+.button:disabled { opacity: .62; cursor: progress; }
 .button-primary { background: var(--button-ink); color: var(--button-text); }
 .button-primary:hover { opacity: .88; }
 .button-secondary { background: var(--surface); border-color: var(--line-strong); color: var(--ink); }

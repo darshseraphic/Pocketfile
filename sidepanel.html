@@ -32,10 +32,13 @@
         <div>
           <h1>Find a file.</h1>
         </div>
-        <button id="connect-button" class="button button-primary connect-button" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          <span>Connect folder</span>
-        </button>
+        <div class="folder-actions">
+          <button id="connect-button" class="button button-primary connect-button" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Connect folder</span>
+          </button>
+          <button id="choose-folder-button" class="button button-secondary connect-button" type="button" title="Choose a different folder" aria-label="Choose a different folder" hidden>Change</button>
+        </div>
       </section>
 
       <section class="search-section" aria-label="Search files">
@@ -93,8 +96,8 @@
           </div>
         </div>
 
-        <div id="scan-status" class="scan-status" hidden>
-          <span class="spinner"></span><span id="scan-status-text">Indexing folder…</span>
+        <div id="scan-status" class="scan-status" role="status" aria-live="polite" aria-atomic="true" aria-busy="false" hidden>
+          <span class="spinner" aria-hidden="true"></span><span id="scan-status-text">Indexing folder…</span>
         </div>
         <div id="file-list" class="file-list" role="list">
           <div class="empty-state welcome-state">
@@ -130,6 +133,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="zip.js"></script>
-  <script src="sidepanel.js"></script>
+  <script type="module" src="sidepanel.js"></script>
 </body>
 </html>

@@ -6,7 +6,7 @@ PocketFiles is designed to process files locally in the browser and to access on
 
 - **Folder access:** The browser's File System Access API asks the user to select a folder and grant access. PocketFiles uses the granted handle for browsing and file actions.
 - **Extension permissions:** `manifest.json` declares `storage`, `sidePanel`, and `nativeMessaging`. It does not declare website host permissions.
-- **Local data:** The selected folder handle is stored in IndexedDB. Theme, favorites, and recent items are stored using extension-local storage. File processing is performed locally.
+- **Local data:** The selected folder handle and a metadata index are stored in IndexedDB on this device. Indexed records include file and folder names, relative paths, entry types, file sizes, modification times, and browser-managed file or directory handles. The index does not store file contents. Theme, favorites, and recent items are stored using extension-local storage. File processing is performed locally. If the browser requires permission again after a restart, cached metadata remains on this device; file operations resume only after the user reconnects the folder and grants access.
 - **Desktop Bridge:** Native file Copy uses the optional helper in `native-host/`. The helper receives the selected file data through Chromium Native Messaging, creates temporary copies under the operating system's `PocketFilesClipboard` temp folder, and publishes those paths to the native file clipboard. It does not move or modify the originals and does not use the network.
 
 The bridge removes staging folders older than seven days during a later Copy operation. Uninstall the bridge when you no longer need native file Copy.
