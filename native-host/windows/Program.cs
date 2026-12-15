@@ -7,6 +7,7 @@ internal static class Program
 {
     private const int MaxMessageBytes = 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly object OutputLock = new();
 
     [STAThread]
     private static void Main()
@@ -76,8 +77,25 @@ internal static class Program
 
                 try
                 {
-                    object result = NativeOperations.Execute(method, parameters);
-                    WriteResponse(output, new { id = requestId, ok = true, result });
+                    if (string.Equals(method, "search", StringComparison.Ordinal))
+                    {
+                        bool started = SearchRequestManager.Start(requestId, parameters.Clone(),
+                            response => WriteResponse(output, response));
+                        if (!started)
+                        {
+                            WriteResponse(output, new
+                            {
+                                id = requestId,
+                                ok = false,
+                                error = new { code = "duplicate_search", message = "A search with this request ID is already running." }
+                            });
+                        }
+                    }
+                    else
+                    {
+                        object result = NativeOperations.Execute(method, parameters);
+                        WriteResponse(output, new { id = requestId, ok = true, result });
+                    }
                 }
                 finally
                 {
@@ -143,23 +161,34 @@ internal static class Program
         return payload;
     }
 
-    private static void WriteResponse(Stream output, object response)
+    internal static void WriteResponse(Stream output, object response)
     {
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(response, JsonOptions);
         if (payload.Length > MaxMessageBytes)
         {
+            string? responseId = null;
+            try
+            {
+                using JsonDocument responseDocument = JsonDocument.Parse(payload);
+                if (responseDocument.RootElement.TryGetProperty("id", out JsonElement idElement) && idElement.ValueKind == JsonValueKind.String)
+                    responseId = idElement.GetString();
+            }
+            catch (JsonException) { }
             payload = JsonSerializer.SerializeToUtf8Bytes(new
             {
-                id = (string?)null,
+                id = responseId,
                 ok = false,
-                error = new { code = "response_too_large", message = "The response exceeded the native messaging limit." }
+                error = new { code = "response_too_large", message = "The response exceeded the native messaging limit. Try a smaller result page." }
             }, JsonOptions);
         }
 
-        Span<byte> header = stackalloc byte[4];
-        BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
-        output.Write(header);
-        output.Write(payload, 0, payload.Length);
-        output.Flush();
+        lock (OutputLock)
+        {
+            Span<byte> header = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
+            output.Write(header);
+            output.Write(payload, 0, payload.Length);
+            output.Flush();
+        }
     }
 }

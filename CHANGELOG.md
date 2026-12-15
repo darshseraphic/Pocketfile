@@ -1,6 +1,35 @@
 # Changelog
 
-Notable user-facing changes are recorded here. This file records the original `0.4.2` browser-mode baseline and the `0.5.0` Windows native integration work. Earlier release dates and version-by-version details were not present in the supplied project materials, so they are not inferred here.
+Notable user-facing changes are recorded here. This file records the original `0.4.2` browser-mode baseline and the `0.5.0`/`0.6.x` Windows native integration work. Earlier release dates and version-by-version details were not present in the supplied project materials, so they are not inferred here.
+
+## 0.6.1 — Unindexed filename search fallback
+
+### Fixed
+- Fix missing filename results for files that exist under an approved folder but are absent from Windows Search `SystemIndex` (including common build output folders such as `obj/`).
+- Keep Windows Search as the primary filename search source, then supplement exact-looking filename queries and zero-hit queries with a bounded, on-demand filesystem scan of the selected root.
+- Fall back to live filename searching when the Windows Search provider/service is unavailable; indexed-content mode still reports the Windows Search error because live filename scanning cannot search file contents.
+- Merge and deduplicate indexed and live results, preferring current filesystem metadata, and expose the actual search source in the PocketFiles status line.
+- Limit live fallback to 500,000 entries or 30 seconds per request and show a partial-scan status when a safety limit is reached.
+- Continue enforcing registered-root boundaries and never follow child reparse points during fallback traversal.
+
+## 0.6.0 — Windows Search Integration, Phase 2
+
+### Windows Search
+- Query the local Windows Search `SystemIndex` catalogue through the Windows Search OLE DB provider and `ISearchQueryHelper`.
+- Add filename/name searches and indexed-content searches using `System.Search.Contents` as a query restriction where Windows has indexed content.
+- Restrict search results to the active approved root using a recursive Windows Search `SCOPE` predicate.
+- Map Windows Search rows into root-relative PocketFiles file records with name, type, size, and modification time.
+- Return result batches of up to 100 and cap a search at 5,000 results.
+- Run search requests asynchronously in the native host so new queries can cancel pending work; attempt `OleDbCommand.Cancel()` and check cancellation while reading results.
+- Route native-mode search through `WindowsProvider` and the Windows Search host rather than `search-worker.js`; retain browser search as fallback.
+
+### Installation and docs
+- Add root-level `Start.bat` to prompt for the extension ID and build/register the host through the installer.
+- Use a process-scoped PowerShell execution-policy bypass so setup does not require a persistent policy change.
+- Update setup, search limitations, security model, troubleshooting, and project structure documentation.
+
+### Tests
+- Add contract tests for Windows Search provider requests, result mapping, query modes, cancellation wiring, COM/OLE DB implementation markers, and automated setup.
 
 ## 0.5.0 — Windows Native Integration, Phase 1
 
@@ -80,6 +109,6 @@ Notable user-facing changes are recorded here. This file records the original `0
 
 ## Notes
 
-- The extension manifest version is `0.5.0`.
+- The extension manifest version is `0.6.1`.
 - Native file Copy requires the optional Desktop Bridge to be installed and registered for the correct browser extension ID.
 - ZIP handling is classic ZIP; encrypted archives and ZIP64 archives are not supported by the included extractor.

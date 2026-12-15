@@ -1,6 +1,6 @@
 {
   "name": "com.pocketfiles.native",
-  "description": "PocketFiles Windows filesystem bridge",
+  "description": "PocketFiles Windows filesystem and search bridge",
   "path": "C:\\PATH\\TO\\PocketFiles.NativeHost.exe",
   "type": "stdio",
   "allowed_origins": [

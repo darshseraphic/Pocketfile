@@ -64,6 +64,9 @@ import { fileProviders } from './file-provider.js';
     searchResultPaths: [],
     searchResultOffset: 0,
     searchResultLoading: false,
+    searchHasMore: false,
+    searchResultError: null,
+    searchAbortController: null,
     searchResultRequestId: 0,
     directoryPageRequestId: 0,
     directoryPagePath: null,
@@ -128,9 +131,14 @@ import { fileProviders } from './file-provider.js';
     button.setAttribute('aria-pressed', String(state.searchScope === 'entire'));
     button.setAttribute('aria-label', `Current search scope: ${currentLabel}. Switch to ${nextLabel}`);
     button.title = `Switch to ${nextLabel}`;
-    $('#search-hint').textContent = state.searchScope === 'entire'
-      ? 'Search all nested folders'
-      : `Search discovered items in ${state.root?.name || 'this folder'}`;
+    if (state.nativeMode) {
+      const mode = $('#search-mode')?.value === 'content' ? 'filenames and indexed content' : 'file names';
+      $('#search-hint').textContent = `${mode === 'file names' ? 'Windows Search + live check for unindexed names' : 'Windows Search'} · ${mode} · ${state.nativeRoot?.name || 'connected folder'}`;
+    } else {
+      $('#search-hint').textContent = state.searchScope === 'entire'
+        ? 'Search all nested folders'
+        : `Search discovered items in ${state.root?.name || 'this folder'}`;
+    }
   }
 
   function toggleSearchScope() {
@@ -173,11 +181,11 @@ import { fileProviders } from './file-provider.js';
   function setNativeModeUI(active) {
     document.documentElement.dataset.provider = active ? 'windows' : 'browser';
     const search = $('#search-input');
-    search.disabled = active;
-    search.placeholder = active ? 'Search will be available in Phase 2' : 'Search files and folders...';
+    search.disabled = false;
+    search.placeholder = active ? 'Search Windows index...' : 'Search files and folders...';
     $('#scope-toggle-button').hidden = active;
-    if (active) $('#search-hint').textContent = 'Live Windows directory browsing · search planned for Phase 2';
-    else updateSearchScopeUI();
+    $('#search-mode').hidden = !active;
+    updateSearchScopeUI();
     for (const button of document.querySelectorAll('.view-tab')) {
       button.hidden = active && button.dataset.view !== 'all';
     }
@@ -379,10 +387,14 @@ import { fileProviders } from './file-provider.js';
     state.virtualContent = null;
     state.virtualRangeKey = null;
     state.lastRenderContext = null;
+    state.searchAbortController?.abort();
+    state.searchAbortController = null;
     state.searchResults = [];
     state.searchResultPaths = [];
     state.searchResultOffset = 0;
     state.searchResultQuery = '';
+    state.searchHasMore = false;
+    state.searchResultError = null;
     state.searchQuery = '';
     state.view = 'all';
     resetSearchIndex();
@@ -758,21 +770,83 @@ import { fileProviders } from './file-provider.js';
     if (state.fullFolderScanPromise) state.fullFolderScanCancelled = true;
   }
 
+  function nativeSearchSourceLabel(source) {
+    switch (source) {
+      case 'filesystem-fallback': return 'Live filesystem fallback';
+      case 'filesystem-fallback-partial': return 'Live filesystem fallback (partial scan)';
+      case 'windows-search+filesystem': return 'Windows Search + live filesystem check';
+      case 'windows-search+filesystem-partial': return 'Windows Search + live filesystem check (partial scan)';
+      default: return 'Windows Search';
+    }
+  }
+
   function queueSearch(query) {
     state.searchQuery = query;
+    if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
+
     if (state.nativeMode) {
+      const requestId = ++state.searchRequestId;
+      state.searchAbortController?.abort();
+      state.searchAbortController = null;
       state.searchResults = [];
       state.searchResultPaths = [];
-      state.searchResultQuery = query;
+      state.searchResultOffset = 0;
+      state.searchHasMore = false;
+      state.searchResultLoading = false;
+      state.searchResultError = null;
+      state.searchResultQuery = query ? null : '';
+      if (!query) {
+        render();
+        return;
+      }
+
+      const mode = $('#search-mode').value;
+      state.searchDebounceTimer = setTimeout(async () => {
+        if (requestId !== state.searchRequestId || !state.searchQuery) return;
+        const controller = new AbortController();
+        state.searchAbortController = controller;
+        state.searchResultLoading = true;
+        render();
+        try {
+          const page = await fileProviders.windows.search(query, {
+            rootId: state.rootId,
+            mode,
+            offset: 0,
+            limit: state.directoryPageSize,
+            signal: controller.signal
+          });
+          if (requestId !== state.searchRequestId || controller.signal.aborted) return;
+          state.searchResults = page.results;
+          state.searchResultPaths = page.results.map((record) => record.path);
+          state.searchResultOffset = page.offset + page.results.length;
+          state.searchHasMore = page.hasMore && state.searchResultOffset < page.maximumResults;
+          state.searchResultQuery = query;
+          cacheResidentRecords(page.results);
+          setFooter(`${nativeSearchSourceLabel(page.searchSource)} · ${page.results.length.toLocaleString()} results${state.searchHasMore ? ' · more available' : ''}`);
+        } catch (error) {
+          if (error?.code !== 'aborted' && !controller.signal.aborted && requestId === state.searchRequestId) {
+            console.warn('PocketFiles Windows Search failed:', error);
+            state.searchResultError = error?.message || 'Windows Search could not complete this query.';
+            state.searchResultQuery = query;
+            toast(state.searchResultError);
+          }
+        } finally {
+          if (requestId === state.searchRequestId) {
+            state.searchResultLoading = false;
+            render();
+          }
+        }
+      }, 220);
+      render();
       return;
     }
+
     const requestId = ++state.searchRequestId;
     state.searchResults = [];
     state.searchResultPaths = [];
     state.searchResultOffset = 0;
     state.searchResultQuery = query ? null : '';
     state.searchResultRequestId = requestId;
-    if (state.searchDebounceTimer) clearTimeout(state.searchDebounceTimer);
     if (!query) {
       cancelEntireFolderScan();
       return;
@@ -985,6 +1059,46 @@ import { fileProviders } from './file-provider.js';
   }
 
   async function loadMoreSearchResults() {
+    if (state.nativeMode) {
+      if (state.searchResultLoading || !state.searchHasMore || !state.searchQuery) return;
+      const requestId = state.searchRequestId;
+      const query = state.searchQuery;
+      const rootId = state.rootId;
+      const mode = $('#search-mode').value;
+      const controller = new AbortController();
+      state.searchAbortController = controller;
+      state.searchResultLoading = true;
+      try {
+        const page = await fileProviders.windows.search(query, {
+          rootId,
+          mode,
+          offset: state.searchResultOffset,
+          limit: state.directoryPageSize,
+          signal: controller.signal
+        });
+        if (requestId !== state.searchRequestId || rootId !== state.rootId || controller.signal.aborted) return;
+        const known = new Set(state.searchResults.map((record) => record.path));
+        const incoming = page.results.filter((record) => !known.has(record.path));
+        state.searchResults = [...state.searchResults, ...incoming];
+        cacheResidentRecords(incoming);
+        state.searchResultPaths = state.searchResults.map((record) => record.path);
+        state.searchResultOffset = page.offset + page.results.length;
+        state.searchHasMore = page.hasMore && state.searchResultOffset < page.maximumResults;
+        setFooter(`${nativeSearchSourceLabel(page.searchSource)} · ${state.searchResults.length.toLocaleString()} results${state.searchHasMore ? ' · more available' : ''}`);
+      } catch (error) {
+        if (error?.code !== 'aborted' && !controller.signal.aborted && requestId === state.searchRequestId) {
+          console.warn('PocketFiles Windows Search could not load the next result page:', error);
+          state.searchResultError = error?.message || 'Windows Search could not load more results.';
+          toast(state.searchResultError);
+        }
+      } finally {
+        if (requestId === state.searchRequestId) {
+          state.searchResultLoading = false;
+          render();
+        }
+      }
+      return;
+    }
     if (state.searchResultLoading || state.searchResultOffset >= state.searchResultPaths.length) return;
     await loadSearchResultPage(false);
   }
@@ -1652,7 +1766,9 @@ import { fileProviders } from './file-provider.js';
     state.visibleRecords = records;
     const queryActive = Boolean(query);
     $('#item-count').textContent = queryActive
-      ? `${records.length.toLocaleString()} of ${state.searchResultPaths.length.toLocaleString()} results`
+      ? (state.nativeMode
+          ? `${records.length.toLocaleString()}${state.searchHasMore ? '+' : ''} results`
+          : `${records.length.toLocaleString()} of ${state.searchResultPaths.length.toLocaleString()} results`)
       : `${records.length.toLocaleString()}${state.directoryHasMore && state.view === 'all' ? '+' : ''} ${records.length === 1 ? 'item' : 'items'}`;
     const selectionToolbar = $('#selection-toolbar');
     const selectionActive = state.selected.size > 0;
@@ -1675,11 +1791,19 @@ import { fileProviders } from './file-provider.js';
     if (!records.length) {
       let title = 'No files here';
       let message = 'This folder is empty. Try another folder or search term.';
-      if (!state.permissionGranted && !state.records.length) {
+      if (state.nativeMode && query && state.searchResultError) {
+        title = 'Windows Search unavailable';
+        message = state.searchResultError;
+      } else if (!state.nativeMode && !state.permissionGranted && !state.records.length) {
         title = 'Folder access needed';
         message = 'Reconnect your saved folder to build its local index. No files have been removed.';
-      } else if (query && state.searchResultQuery !== query) { title = 'Searching…'; message = 'Checking the local search index.'; }
-      else if (query) { title = 'No matches found'; message = `No files or folders match “${query}”. Try a shorter search.`; }
+      } else if (query && state.searchResultQuery !== query) {
+        title = 'Searching…';
+        message = state.nativeMode ? 'Querying the Windows Search index.' : 'Checking the local search index.';
+      } else if (query) {
+        title = 'No matches found';
+        message = `No files or folders match “${query}”. Try a shorter search.`;
+      }
       else if (state.view === 'favorites') { title = 'No favorites yet'; message = 'Use the star beside a file or folder to keep it close.'; }
       else if (state.view === 'recent') { title = 'Nothing recent'; message = 'Files you preview or download will appear here.'; }
       list.innerHTML = `<div class="empty-state"><div class="empty-icon">${folderSvg()}</div><h2>${escapeHTML(title)}</h2><p>${escapeHTML(message)}</p></div>`;
@@ -2398,6 +2522,11 @@ import { fileProviders } from './file-provider.js';
       state.selected.clear();
       queueSearch(event.currentTarget.value.trim());
       render();
+    });
+    $('#search-mode').addEventListener('change', () => {
+      updateSearchScopeUI();
+      const query = $('#search-input').value.trim();
+      if (query) queueSearch(query);
     });
     $('#scope-toggle-button').addEventListener('click', toggleSearchScope);
     updateSearchScopeUI();

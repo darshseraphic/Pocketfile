@@ -1,6 +1,7 @@
 import { NativeBridge, NativeBridgeError } from '../native-bridge.js';
 
 const MAX_PAGE_SIZE = 250;
+const MAX_SEARCH_PAGE_SIZE = 100;
 
 export class WindowsProvider {
   constructor({ bridge = new NativeBridge() } = {}) {
@@ -73,6 +74,44 @@ export class WindowsProvider {
     };
   }
 
+  async search(query, {
+    rootId,
+    mode = 'filename',
+    offset = 0,
+    limit = 100,
+    signal
+  } = {}) {
+    this.#assertConnected();
+    const normalizedQuery = String(query || '').trim();
+    if (!normalizedQuery) return emptySearchPage(mode, offset, limit);
+    if (!rootId) throw new NativeBridgeError('Choose a registered folder before searching.', 'root_required');
+    if (!['filename', 'content'].includes(mode)) {
+      throw new NativeBridgeError('Choose filename or indexed-content search.', 'invalid_search_mode');
+    }
+
+    const safeLimit = Math.max(1, Math.min(MAX_SEARCH_PAGE_SIZE, Math.floor(Number(limit) || 100)));
+    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    const searchId = globalThis.crypto?.randomUUID?.() || `search-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const result = await this.bridge.request('search', {
+      searchId,
+      rootId,
+      query: normalizedQuery,
+      mode,
+      offset: safeOffset,
+      limit: safeLimit
+    }, { timeoutMs: 90_000, signal });
+
+    return {
+      results: (result.results || []).map((item) => normalizeSearchResult(item)),
+      offset: Number(result.offset) || safeOffset,
+      limit: Number(result.limit) || safeLimit,
+      hasMore: Boolean(result.hasMore),
+      maximumResults: Number(result.maximumResults) || 5000,
+      searchSource: String(result.searchSource || 'windows-search'),
+      mode: result.mode === 'content' ? 'content' : 'filename'
+    };
+  }
+
   disconnect() {
     this.bridge.disconnect();
     this.protocolInfo = null;
@@ -113,5 +152,37 @@ function normalizeEntry(entry) {
     metadataCheckedAt: Date.now(),
     isReparsePoint: Boolean(entry.isReparsePoint),
     native: true
+  };
+}
+
+function normalizeSearchResult(item) {
+  if (!item || typeof item.path !== 'string' || !item.path) {
+    throw new NativeBridgeError('Windows Search returned a result without a relative path.', 'invalid_search_result');
+  }
+  const path = normalizeRelativePath(item.path);
+  const kind = item.kind === 'directory' ? 'directory' : 'file';
+  const numericSize = item.size == null ? null : Number(item.size);
+  return {
+    name: String(item.name || path.split('/').pop() || ''),
+    path,
+    kind,
+    size: kind === 'file' && Number.isFinite(numericSize) ? numericSize : null,
+    modified: Number(item.modified) || 0,
+    metadataCheckedAt: Date.now(),
+    isReparsePoint: false,
+    native: true,
+    searchSource: 'windows-search'
+  };
+}
+
+function emptySearchPage(mode, offset, limit) {
+  return {
+    results: [],
+    offset: Math.max(0, Number(offset) || 0),
+    limit: Math.max(1, Number(limit) || 100),
+    hasMore: false,
+    maximumResults: 5000,
+    searchSource: 'windows-search',
+    mode: mode === 'content' ? 'content' : 'filename'
   };
 }

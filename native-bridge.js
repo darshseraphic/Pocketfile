@@ -66,21 +66,48 @@ export class NativeBridge {
     }
   }
 
-  async request(method, params = {}, { timeoutMs = this.timeoutMs } = {}) {
+  async request(method, params = {}, { timeoutMs = this.timeoutMs, signal } = {}) {
     if (!this.port) throw new NativeBridgeError('The PocketFiles native host is not connected.', 'not_connected');
-    const id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    if (signal?.aborted) throw new NativeBridgeError('The request was cancelled.', 'aborted');
 
+    const id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     return new Promise((resolve, reject) => {
+      const cleanup = (pending) => {
+        clearTimeout(pending.timer);
+        if (pending.signal && pending.abortHandler) {
+          pending.signal.removeEventListener('abort', pending.abortHandler);
+        }
+      };
       const timer = setTimeout(() => {
+        const pending = this.pending.get(id);
+        if (!pending) return;
+        cleanup(pending);
         this.pending.delete(id);
         reject(new NativeBridgeError(`The native host did not respond to ${method}.`, 'timeout'));
+        if (method === 'search' && params.searchId) {
+          void this.request('cancelSearch', { searchId: params.searchId }).catch(() => {});
+        }
       }, timeoutMs);
 
-      this.pending.set(id, { resolve, reject, timer, method });
+      const pending = { resolve, reject, timer, method, params, signal, abortHandler: null };
+      if (signal) {
+        pending.abortHandler = () => {
+          if (!this.pending.has(id)) return;
+          cleanup(pending);
+          this.pending.delete(id);
+          reject(new NativeBridgeError('The request was cancelled.', 'aborted'));
+          if (method === 'search' && params.searchId) {
+            void this.request('cancelSearch', { searchId: params.searchId }).catch(() => {});
+          }
+        };
+        signal.addEventListener('abort', pending.abortHandler, { once: true });
+      }
+
+      this.pending.set(id, pending);
       try {
         this.port.postMessage({ id, method, params });
       } catch (error) {
-        clearTimeout(timer);
+        cleanup(pending);
         this.pending.delete(id);
         reject(new NativeBridgeError(error?.message || 'Could not send a message to the native host.', 'send_failed'));
       }
@@ -97,6 +124,9 @@ export class NativeBridge {
     if (!pending) return;
 
     clearTimeout(pending.timer);
+    if (pending.signal && pending.abortHandler) {
+      pending.signal.removeEventListener('abort', pending.abortHandler);
+    }
     this.pending.delete(message.id);
     if (message.ok) {
       pending.resolve(message.result);
@@ -113,6 +143,9 @@ export class NativeBridge {
     this.protocolInfo = null;
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
+      if (pending.signal && pending.abortHandler) {
+        pending.signal.removeEventListener('abort', pending.abortHandler);
+      }
       pending.reject(new NativeBridgeError(this.disconnectReason, 'disconnected'));
       this.pending.delete(id);
     }
@@ -125,6 +158,9 @@ export class NativeBridge {
     try { port?.disconnect(); } catch (_) {}
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
+      if (pending.signal && pending.abortHandler) {
+        pending.signal.removeEventListener('abort', pending.abortHandler);
+      }
       pending.reject(new NativeBridgeError('The native messaging connection was closed.', 'disconnected'));
       this.pending.delete(id);
     }

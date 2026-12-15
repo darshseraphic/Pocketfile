@@ -15,7 +15,7 @@
           <svg viewBox="0 0 24 24" fill="none"><path d="M4.5 6.5A2.5 2.5 0 0 1 7 4h4l2 2h4A2.5 2.5 0 0 1 19.5 8.5v8A2.5 2.5 0 0 1 17 19H7a2.5 2.5 0 0 1-2.5-2.5v-10Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M4.8 9h14.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </div>
         <span class="brand-name">PocketFiles</span>
-        <span class="version-pill">0.5.0</span>
+        <span class="version-pill">0.6.1</span>
       </div>
       <div class="top-actions">
         <span id="connection-indicator" class="connection-indicator" title="Folder connection status"><i></i><span>Not connected</span></span>
@@ -51,6 +51,10 @@
           <span id="search-hint">Search discovered items in this folder</span>
           <div class="search-meta-controls">
             <button id="scope-toggle-button" class="scope-button" type="button" aria-pressed="false" aria-label="Current search scope: Discover. Switch to Entire folder" title="Switch to Entire folder">Discover</button>
+            <select id="search-mode" class="search-mode" aria-label="Windows Search mode" hidden>
+              <option value="filename">Names</option>
+              <option value="content">Names + content</option>
+            </select>
             <span id="item-count">—</span>
           </div>
         </div>

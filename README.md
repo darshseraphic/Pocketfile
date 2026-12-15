@@ -4,14 +4,14 @@
 
 **A local-first file hub for Chromium browsers.** On Windows, PocketFiles can browse approved folders through a native filesystem host; browser-based folder access remains available as a fallback.
 
-PocketFiles is a Manifest V3 extension for desktop Chromium browsers. The current project snapshot is **0.5.0** and requires **Chrome 116 or later**. It is installed locally using the browser's **Load unpacked** option.
+PocketFiles is a Manifest V3 extension for desktop Chromium browsers. The current project snapshot is **0.6.1** and requires **Chrome 116 or later**. It is installed locally using the browser's **Load unpacked** option.
 
 ## Features
 
-- **Windows native browsing (Phase 1):** choose and register a folder with the native Windows picker, then request live directory listings from Windows without creating a duplicate PocketFiles file index.
+- **Windows native browsing:** choose and register a folder with the native Windows picker, then request live directory listings from Windows without creating a duplicate PocketFiles file index.
 - **Browser folder browsing:** when the Windows host is unavailable, use the browser File System Access API and the existing local catalogue.
 - **Progressive loading:** browser mode pages the local catalogue; Windows native mode pages live directory results from the native host.
-- **Search:** browser mode searches discovered file and folder names and paths, or explicitly traverses the connected folder with **Entire folder** search. Native Windows search is planned for a later phase.
+- **Windows Search (Phase 2):** native mode queries Windows Search `SystemIndex` for indexed names or indexed content within the active approved root. Filename-like and zero-hit searches also use a bounded live filesystem fallback to find files in unindexed folders such as `obj/`; content search remains dependent on Windows indexing. Browser mode retains its local search index.
 - **Views:** browser mode includes All files, Recent, and Favorites; both modes support list or grid layout.
 - **Virtualized lists:** mount only the visible portion of large lists and search results.
 - **File previews:** browser mode previews images and PDFs, plus common text-based formats up to 2 MB.
@@ -39,26 +39,30 @@ You can also download the repository as a ZIP and extract it. Keep the project i
 3. Select **Load unpacked**.
 4. Choose the PocketFiles project root — the directory containing `manifest.json`, `sidepanel.html`, and `background.js`.
 5. Pin PocketFiles to the toolbar if desired, then open it.
-6. On Windows, install the [Windows Native Host](native-host/windows/README.md) for native folder selection and live browsing.
-7. Select **Connect folder** and choose a folder. If the native host is not installed, PocketFiles falls back to browser folder access.
+6. On Windows, run `Start.bat` from the project root, enter the extension ID, and let it build/register the native host. Use `Start.bat Edge` for Edge. See the [Windows Native Host notes](native-host/windows/README.md) for requirements and manual installation.
+7. Reload PocketFiles on the browser extensions page, then select **Connect folder** and choose a folder. If the native host is not installed, PocketFiles falls back to browser folder access.
 
 After changing extension files, return to the extensions page and select **Reload**.
 
-## Windows native browsing (Phase 1)
+## Windows native integration (Phases 1–2)
 
-The Windows native host communicates with the extension using Chromium Native Messaging. Its protocol includes a handshake, capability response, native folder picker, approved-root registration, and paged immediate-child directory listing. The host stores registered root paths for the current Windows user in `%LOCALAPPDATA%\PocketFiles\native-roots.json`.
+The Windows native host communicates with the extension using Chromium Native Messaging. It provides a versioned handshake, capability detection, native folder picker, approved-root registration, paged immediate-child directory listing, and Windows Search. The host stores approved root paths for the current Windows user in `%LOCALAPPDATA%\PocketFiles\native-roots.json`.
 
-In native mode, browsing asks Windows for the contents of the directory currently open. PocketFiles does not recursively scan the root, populate IndexedDB, or build its browser-mode trigram search index. The UI requests another 100-entry page as the user scrolls and requests a fresh listing after navigation or Refresh. The host confines paths to registered roots and refuses to follow child symbolic links, junctions, or other reparse-point directories.
+In native mode, browsing asks Windows for the contents of the directory currently open. PocketFiles does not recursively scan the root, populate IndexedDB, or build its browser-mode trigram search index. The UI requests more directory entries as the user scrolls. The host confines browsing paths to registered roots and refuses to follow child symbolic links, junctions, or other reparse-point directories.
 
-Phase 1 is intentionally limited to folder selection, root management, connection status, and directory listing. Windows Search, file preview/open, file reading/writing, drag-and-drop, ZIP operations, and search integration are not included yet; those actions remain part of the browser-based fallback or later native phases. While native mode is active, unsupported controls are disabled or hidden.
+### Windows Search
 
-See [the Windows Native Host setup guide](native-host/windows/README.md) for installation, troubleshooting, and uninstall instructions.
+When a native root is active, searching queries the local Windows Search `SystemIndex` catalogue through `ISearchQueryHelper` and the Windows Search OLE DB provider. The **Names** mode searches indexed filenames and item display names. **Names + content** also searches indexed file content when Windows has indexed that content and a suitable file-type filter is available. Searches are scoped recursively to the currently active approved root. Results are mapped to root-relative PocketFiles records, returned in batches of up to 100, and capped at 5,000 results per query. A new query cancels the previous request on a best-effort basis.
+
+Windows Search may omit files in excluded or unindexed locations. For filename-like queries (such as `project.nuget.cache`) and queries with no indexed matches, PocketFiles supplements `SystemIndex` with a bounded live scan of the selected root. The live fallback checks at most 500,000 entries or 30 seconds, never follows reparse points, and does not create a persistent PocketFiles search catalogue. Indexed-content matches still depend on Windows' configured filters and index coverage. Browser mode continues to use its local index and search worker.
+
+Native file preview/open, file reading/writing, downloads, drag-and-drop, ZIP operations, and Recent/Favorites across all directories are not yet wired to the Windows provider; they remain available in browser mode where supported. See [the Windows Native Host notes](native-host/windows/README.md) for installation, search behavior, troubleshooting, and uninstall instructions.
 
 ## How PocketFiles works
 
 ### 1. Connect and restore a folder
 
-On Windows with the native host installed, **Connect folder** opens the Windows folder picker and registers the selected root. The native host saves approved roots in `%LOCALAPPDATA%\PocketFiles\native-roots.json`; PocketFiles saves the active root ID and restores it on later starts. Native mode lists the current directory directly from Windows and does not build an IndexedDB file catalogue.
+On Windows with the native host installed, **Connect folder** opens the Windows folder picker and registers the selected root. The native host saves approved roots in `%LOCALAPPDATA%\PocketFiles\native-roots.json`; PocketFiles saves the active root ID and restores it on later starts. Native mode lists the current directory directly from Windows and does not build an IndexedDB file catalogue. Search queries Windows Search within the active approved root and supplements filename-like or zero-hit queries with a bounded live filesystem check for unindexed files.
 
 Without the native host, PocketFiles uses the browser File System Access API. The browser asks for read/write access because browser mode can save files and extract ZIP archives into the connected directory.
 
@@ -79,7 +83,7 @@ The search-scope button is a single cycling button:
 - **Discover** searches file and folder paths already present in PocketFiles' local index. It does not open unopened folders to find more entries.
 - **Entire folder** first traverses the connected directory tree, including nested folders that have not previously been opened, and then searches the discovered paths. The scan shows progress and can be cancelled. Entries successfully discovered before cancellation remain in the local index.
 
-A completed entire-folder discovery is reused for five minutes, unless a directory refresh invalidates the completion marker. Search is based on names and relative paths — **PocketFiles does not search inside file contents**.
+A completed entire-folder discovery is reused for five minutes, unless a directory refresh invalidates the completion marker. Browser-mode search is based on discovered names and relative paths — **browser mode does not search inside file contents**. Native Windows mode uses Windows Search, including indexed content when available.
 
 The search worker is created when search is first used. It restores the saved path index from IndexedDB in bounded batches and maintains an in-memory trigram index for substring matching. Search results are fetched from IndexedDB in pages rather than loading every matching record into the side panel at once.
 
@@ -99,11 +103,11 @@ The master checkbox beside the selection count selects or clears **all indexed d
 
 ### 6. ZIP and file operations
 
-ZIP creation, extraction, saving, preview, and browser drag-and-drop remain available in browser folder mode. They are not yet wired to the Windows native provider; the native-mode UI hides or disables those actions until later phases.
+ZIP creation, extraction, saving, preview, and browser drag-and-drop remain available in browser folder mode. They are not yet wired to the Windows native provider; the native-mode UI hides or disables those actions until later phases. Native Windows Search is available separately and does not enable native file-content preview or opening.
 
 ## Data, privacy, and permissions
 
-Browser mode stores the selected browser-managed directory handle and metadata catalogue in IndexedDB; it does not store file contents. Windows native mode stores approved root paths locally in `%LOCALAPPDATA%\PocketFiles\native-roots.json` and keeps the active root ID in extension-local storage. Directory metadata is requested from Windows as the user browses rather than persisted as a second file catalogue. The Phase 1 native host does not make network requests and runs as the current user without administrator privileges.
+Browser mode stores the selected browser-managed directory handle and metadata catalogue in IndexedDB; it does not store file contents. Windows native mode stores approved root paths locally in `%LOCALAPPDATA%\PocketFiles\native-roots.json` and keeps the active root ID in extension-local storage. Directory metadata is requested from Windows as the user browses rather than persisted as a second file catalogue. The native host does not make network requests at runtime and runs as the current user without administrator privileges. Windows Search queries stay local and are restricted to the active approved root.
 
 Theme preference, favorites, and recent items are stored using Chrome's local extension storage. The manifest declares `storage`, `sidePanel`, and `nativeMessaging` and does not declare website host permissions. Review [`security.md`](security.md) before installing the native host.
 
@@ -114,20 +118,21 @@ Theme preference, favorites, and recent items are stored using Chrome's local ex
 | `manifest.json` | Manifest V3 configuration, minimum browser version, entry points, and permissions. |
 | `package.json` | Node.js module configuration and test command. |
 | `sidepanel.html` / `sidepanel.css` | Side-panel markup, layout, themes, and component styling. |
-| `sidepanel.js` | Browser-mode orchestration plus Windows-native connection, live directory paging, and provider-mode UI. |
-| `native-bridge.js` | Correlated Chromium Native Messaging requests, timeouts, handshake validation, and disconnect handling. |
-| `file-provider.js` / `providers/windows-provider.js` | Provider registry and Windows native filesystem adapter. |
+| `sidepanel.js` | Browser-mode orchestration plus Windows-native connection, live directory paging, Windows Search, and provider-mode UI. |
+| `native-bridge.js` | Correlated Chromium Native Messaging requests, timeouts, handshake validation, cancellation, and disconnect handling. |
+| `file-provider.js` / `providers/windows-provider.js` | Provider registry and Windows native filesystem/search adapter. |
 | `index-db.js` | IndexedDB schema and APIs for directory pages, bounded catalogue chunks, and index metadata. |
 | `indexer.js` | Batched directory discovery, handle resolution, metadata freshness, and scan cancellation. |
 | `list-utils.js` | Ordered page merging, scroll paging thresholds, directory-child helpers, and virtualization calculations. |
-| `search-worker.js` | On-demand trigram path index and substring search. |
+| `search-worker.js` | On-demand trigram path index and substring search for browser mode; not used by native Windows search. |
 | `selection-utils.js` | Selection summaries and individual/visible-item selection helpers. |
 | `background.js` | Opens the side panel from the extension toolbar action. |
 | `zip.js` | ZIP archive creation and extraction. |
 | `icons/` | Extension icons and project logo. |
-| `native-host/windows/` | C# Native Messaging host, root registry, directory listing, and Windows installer/uninstaller scripts. |
+| `native-host/windows/` | C# Native Messaging host, root registry, directory listing, Windows Search COM/OLE DB client, cancellable search manager, and installer/uninstaller scripts. |
 | `tests/` | Regression tests for database paging, restoration, indexing, search, selection, and virtualized lists. |
-| `guide.md` | Extension and Windows Native Host installation, browser fallback, and troubleshooting. |
+| `Start.bat` | Prompts for the extension ID and runs the Windows native host build/registration steps. |
+| `guide.md` | Extension and Windows Native Host installation, browser fallback, search behavior, and troubleshooting. |
 | `security.md` | Security model and vulnerability reporting instructions. |
 | `CHANGELOG.md` | Summary of documented project changes. |
 | `CONTRIBUTING.md` / `contribution.md` | Contribution instructions and project guidance. |
@@ -149,7 +154,7 @@ The project includes Node.js regression tests in `tests/`. From the project root
 node --test tests/*.test.mjs
 ```
 
-The tests cover the existing browser index/search behavior, native message framing and handshake contracts, Windows-provider response mapping, root-confinement checks, selection behavior, and virtualized-list calculations. They do not replace testing the extension in a real Chromium browser with actual folders and permissions.
+The tests cover the existing browser index/search behavior, native message framing and handshake contracts, Windows-provider directory/search response mapping, cancellation wiring, root-confinement checks, installer automation, selection behavior, and virtualized-list calculations. They do not replace testing the extension in a real Chromium browser with actual folders and permissions.
 
 ## License
 

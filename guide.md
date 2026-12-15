@@ -1,6 +1,6 @@
 # Setup guide
 
-PocketFiles is a Chromium Manifest V3 extension. On Windows, Phase 1 adds an optional native host for direct folder browsing. The original browser File System Access mode remains as a fallback.
+PocketFiles is a Chromium Manifest V3 extension. Its Windows native provider supports direct filesystem browsing and Windows Search. The original browser File System Access mode remains available as a fallback.
 
 ## 1. Load the extension
 
@@ -10,36 +10,66 @@ PocketFiles is a Chromium Manifest V3 extension. On Windows, Phase 1 adds an opt
 4. Select **Load unpacked** and choose the project root — the folder containing `manifest.json`, `sidepanel.html`, and `background.js`.
 5. Pin PocketFiles if desired, then open it from the toolbar.
 
-## 2. Install the Windows Native Host (Phase 1)
-
-The native host lets PocketFiles ask Windows for live directory listings. It is a separate application and must be installed once per browser profile/extension ID.
+## 2. Install the Windows Native Host
 
 Requirements: Windows 10 or 11 (x64), Chrome or Edge, and the .NET 10 SDK on the machine used to build the host.
 
-1. Open `chrome://extensions` or `edge://extensions` and copy the 32-character PocketFiles extension ID.
-2. Open PowerShell in the project's `native-host/windows/` directory.
-3. Run the installer for the browser where PocketFiles is loaded:
+### Automatic setup
 
-   ```powershell
-   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-   .\Install-NativeHost.ps1 -ExtensionId YOUR_32_CHARACTER_EXTENSION_ID -Browser Chrome
-   ```
+1. Copy PocketFiles' extension ID from `chrome://extensions` or `edge://extensions`.
+2. From the project root, double-click `Start.bat`.
+3. Paste the extension ID when prompted. The script builds and publishes the native host, creates its Native Messaging manifest, and registers it for Chrome.
 
-   Replace `Chrome` with `Edge` for Microsoft Edge.
-4. Return to the extensions page and select **Reload** for PocketFiles.
-5. Open PocketFiles and select **Connect folder**. The native Windows folder picker appears. Choose the folder to register it.
+For Edge, run `Start.bat Edge` from a terminal. The script uses PowerShell's process-scoped `-ExecutionPolicy Bypass`; it does not permanently change the system execution policy. It does not need administrator privileges.
 
-The installer builds a self-contained `win-x64` executable, writes the Native Messaging manifest, and registers the host in the current Windows user's registry hive. Administrator privileges are not required. The approved root list is stored at `%LOCALAPPDATA%\PocketFiles\native-roots.json`.
+After the installer reports success, reload PocketFiles on the browser extensions page. Open PocketFiles and select **Connect folder**. The native Windows folder picker appears. Choose the folder to register it.
 
-PocketFiles remembers the last active root ID in extension-local storage and reconnects it when the host is available. Select **Change folder** to choose another directory. The host retains registered roots until they are removed or the local root file is deleted.
+### Manual setup
 
-### What Phase 1 supports
+Alternatively, open PowerShell in `native-host/windows/` and run:
 
-Native Windows mode provides the connection handshake, capability detection, native folder picker, root registration, and live immediate-child directory listings. PocketFiles requests another 100 entries as you scroll. It does not recursively scan folders or build its own IndexedDB catalogue in this mode.
+```powershell
+.\Install-NativeHost.ps1 -ExtensionId YOUR_32_CHARACTER_EXTENSION_ID -Browser Chrome
+```
 
-Windows Search, filename/content search, file preview/open, download, native file copy, file writes, drag-and-drop, ZIP operations, and recent/favorites browsing are not part of Phase 1. Search and file-operation controls are unavailable while native mode is active. Those capabilities remain available in browser mode where supported.
+Use `-Browser Edge` for Microsoft Edge.
 
-### Uninstall the Windows host
+The installer publishes a self-contained `win-x64` executable. The .NET 10 SDK is needed to build from source; end users do not need a separate .NET runtime after installation. The build restores `System.Data.OleDb` from NuGet. The approved root list is stored at `%LOCALAPPDATA%\PocketFiles\native-roots.json`.
+
+PocketFiles remembers the last active root ID in extension-local storage and reconnects it when the host is available. Select **Change folder** to choose another directory. Remove a root through the host's registered-root management or uninstall the host's saved root file when appropriate.
+
+## 3. Native Windows browsing
+
+Native browsing requests live directory contents from Windows. Opening a folder requests its immediate children; PocketFiles does not recursively traverse the root, build a duplicate directory catalogue, or populate the browser-mode IndexedDB file index. The UI loads results in pages as you scroll. The host confines paths to registered roots and refuses to follow child symbolic links, junctions, and other reparse-point directories.
+
+## 4. Windows Search (Phase 2)
+
+When a Windows native root is active, the search box queries Windows Search's local `SystemIndex` catalogue rather than `search-worker.js`.
+
+The search-mode selector provides:
+
+- **Names:** search indexed filenames and item display names.
+- **Names + content:** search names and indexed file content where Windows has a supported filter and has indexed that content.
+
+Searches are scoped recursively to the currently approved root. Results are mapped to root-relative paths and fetched in batches of up to 100. A single query is capped at 5,000 results. Typing a newer query cancels the previous request; cancellation of a provider operation is best-effort.
+
+Windows Search remains the primary search source. For filename queries that look like a full filename (for example, `project.nuget.cache`) and for queries with no indexed matches, PocketFiles also performs a bounded, on-demand scan of the currently approved folder. This catches files in unindexed build directories such as `obj/` without creating a persistent PocketFiles catalogue. The live fallback is limited to 500,000 directory entries or 30 seconds per request, whichever comes first; if either limit is reached, the status indicates that the scan was partial. It never follows symbolic links, junctions, or other reparse points. Content search still depends on Windows' file-type indexing settings and installed content filters. When the query can only be evaluated by file contents, excluded or unindexed content may not appear.
+
+Native mode currently supports direct browsing and Windows Search. Native file preview/open, file reading/writing, downloads, native file copy, drag-and-drop, ZIP operations, and Recent/Favorites across all directories are not yet wired to the Windows provider. Those capabilities remain available in browser mode where supported.
+
+## 5. Use browser folder mode (fallback)
+
+When the native host is not installed or cannot connect, **Connect folder** falls back to the browser's File System Access picker. Choose a folder and grant access when prompted. This mode stores a directory handle and discovered metadata in IndexedDB and retains the existing search, preview, ZIP, and other browser-supported workflows.
+
+The browser may request permission again after a restart. Select **Reconnect folder** to grant access to the previously saved browser folder. If its handle is no longer valid, select **Change folder**.
+
+## 6. Browse and search in browser mode
+
+The search-scope button cycles between **Discover** and **Entire folder**. Discover searches paths already present in the local index. Entire folder explicitly traverses nested directories before searching. Normal browsing discovers only the currently opened directory's immediate children.
+
+The browser-mode list loads the first 100 entries and fetches further pages as you scroll. Click a folder to open it or a file to preview it. Use checkboxes for multi-selection. Supported browser-mode actions include saving files and creating or extracting supported ZIP archives.
+
+## 7. Uninstall the Windows host
 
 Run this in PowerShell from `native-host/windows/`:
 
@@ -47,29 +77,19 @@ Run this in PowerShell from `native-host/windows/`:
 .\Uninstall-NativeHost.ps1 -Browser Chrome
 ```
 
-Use `-Browser Edge` for Edge. The script removes the browser's Native Messaging registration but leaves the native executable and approved-root data in place. To remove saved roots as well, delete `%LOCALAPPDATA%\PocketFiles` manually.
-
-## 3. Use browser folder mode (fallback)
-
-When the native host is not installed or cannot connect, **Connect folder** falls back to the browser's File System Access picker. Choose a folder and grant access when prompted. This mode stores a directory handle and discovered metadata in IndexedDB and retains the existing search, preview, ZIP, and other browser-supported workflows.
-
-The browser may request permission again after a restart. Select **Reconnect folder** to grant access to the previously saved browser folder. If its handle is no longer valid, select **Change folder**.
-
-## 4. Browse and select in browser mode
-
-The search-scope button cycles between **Discover** and **Entire folder**. Discover searches paths already present in the local index. Entire folder explicitly traverses nested directories before searching. Normal browsing discovers only the currently opened directory's immediate children.
-
-The browser-mode list loads the first 100 entries and fetches further pages as you scroll. Click a folder to open it or a file to preview it. Use checkboxes for multi-selection. Supported browser-mode actions include saving files and creating or extracting supported ZIP archives.
+Use `-Browser Edge` for Edge. The script removes the browser's Native Messaging registration but leaves the published executable and approved-root data in place. To remove saved roots as well, delete `%LOCALAPPDATA%\PocketFiles` manually.
 
 ## Troubleshooting
 
-- **Windows host unavailable:** confirm the installer used the exact current extension ID and the same browser in which PocketFiles is installed. Reload the extension after installing.
-- **Extension ID changed:** rerun `Install-NativeHost.ps1` with the new ID.
-- **Native host build fails:** install the .NET 10 SDK, open a new PowerShell window, and rerun the installer.
-- **A registered folder is unavailable:** the drive may be disconnected, the folder may have moved, or Windows may deny access. Choose the folder again.
-- **A child folder will not open:** Phase 1 deliberately does not follow symbolic links, junctions, or other reparse-point directories.
+- **Windows host unavailable:** confirm the installer used the exact current extension ID and the same browser, then reload PocketFiles.
+- **Extension ID changed:** rerun `Start.bat` and enter the new ID.
+- **Native host build fails:** install the .NET 10 SDK and confirm NuGet package restore is available.
+- **Windows Search returns no results:** try **Names** mode with the full filename. Filename-like and zero-hit searches also check the live approved folder, even when Windows has not indexed it. Content search still needs the Windows Search service and content filters.
+- **Content results are missing:** confirm Windows indexes file contents for that file type and has an appropriate content filter.
+- **Search seems incomplete:** the host caps each query at 5,000 matches. Live filename fallback is bounded to 500,000 entries or 30 seconds and reports a partial scan when a limit is reached.
+- **A registered folder is unavailable:** the drive may be disconnected, the folder may have moved, or Windows may deny access. Choose it again.
+- **A child folder will not open:** native browsing deliberately does not follow symbolic links, junctions, or other reparse-point directories.
 - **Browser folder permission is needed:** select **Reconnect folder** and grant browser permission again.
-- **A browser-mode file changed outside PocketFiles:** select **Refresh** to rescan the current directory surface.
 - **ZIP extraction fails:** the built-in reader supports Store and Deflate entries. Encrypted archives and ZIP64 are not supported.
 
 For security details, see [security.md](security.md). For host-specific setup notes, see [`native-host/windows/README.md`](native-host/windows/README.md).

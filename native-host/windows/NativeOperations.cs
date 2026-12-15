@@ -20,6 +20,7 @@ internal static class NativeOperations
             "registerRoot" => RegisterRoot(GetString(parameters, "path")),
             "removeRoot" => RemoveRoot(GetString(parameters, "rootId")),
             "listDirectory" => ListDirectory(parameters),
+            "cancelSearch" => CancelSearch(parameters),
             _ => throw new NativeHostException("unknown_method", $"The method '{method}' is not supported by this native host.")
         };
     }
@@ -28,7 +29,7 @@ internal static class NativeOperations
     {
         protocol = "pocketfiles.native",
         protocolVersion = ProtocolVersion,
-        hostVersion = "0.5.0-phase1",
+        hostVersion = "0.6.1",
         platform = "windows",
         capabilities = Capabilities()
     };
@@ -42,8 +43,23 @@ internal static class NativeOperations
         directoryPaging = true,
         maxPageSize = MaxPageSize,
         filePreview = false,
-        windowsSearch = false
+        windowsSearch = true,
+        filenameSearch = true,
+        indexedContentSearch = true,
+        searchCancellation = true,
+        searchPaging = true,
+        maxSearchPageSize = 100,
+        maxSearchResults = 5000,
+        liveFilenameFallback = true,
+        maxLiveFilenameScanEntries = 500000,
+        liveFilenameFallbackTimeoutSeconds = 30
     };
+
+    private static object CancelSearch(System.Text.Json.JsonElement parameters)
+    {
+        string searchId = GetString(parameters, "searchId");
+        return new { cancelled = SearchRequestManager.Cancel(searchId) };
+    }
 
     private static object SelectRoot()
     {
@@ -226,7 +242,9 @@ internal static class NativeOperations
         string normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         string normalizedCandidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
         if (string.Equals(normalizedRoot, normalizedCandidate, StringComparison.OrdinalIgnoreCase)) return true;
-        string prefix = normalizedRoot + Path.DirectorySeparatorChar;
+        string prefix = Path.EndsInDirectorySeparator(normalizedRoot)
+            ? normalizedRoot
+            : normalizedRoot + Path.DirectorySeparatorChar;
         return normalizedCandidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
