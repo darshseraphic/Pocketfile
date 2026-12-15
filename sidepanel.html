@@ -15,7 +15,7 @@
           <svg viewBox="0 0 24 24" fill="none"><path d="M4.5 6.5A2.5 2.5 0 0 1 7 4h4l2 2h4A2.5 2.5 0 0 1 19.5 8.5v8A2.5 2.5 0 0 1 17 19H7a2.5 2.5 0 0 1-2.5-2.5v-10Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M4.8 9h14.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </div>
         <span class="brand-name">PocketFiles</span>
-        <span class="version-pill">0.6.1</span>
+        <span class="version-pill">0.7.5</span>
       </div>
       <div class="top-actions">
         <span id="connection-indicator" class="connection-indicator" title="Folder connection status"><i></i><span>Not connected</span></span>
@@ -38,6 +38,7 @@
             <span>Connect folder</span>
           </button>
           <button id="choose-folder-button" class="button button-secondary connect-button" type="button" title="Choose a different folder" aria-label="Choose a different folder" hidden>Change</button>
+          <button id="browser-folder-button" class="button button-secondary connect-button" type="button" title="Use the browser folder picker" hidden>Use browser picker</button>
         </div>
       </section>
 
@@ -51,10 +52,10 @@
           <span id="search-hint">Search discovered items in this folder</span>
           <div class="search-meta-controls">
             <button id="scope-toggle-button" class="scope-button" type="button" aria-pressed="false" aria-label="Current search scope: Discover. Switch to Entire folder" title="Switch to Entire folder">Discover</button>
-            <select id="search-mode" class="search-mode" aria-label="Windows Search mode" hidden>
-              <option value="filename">Names</option>
-              <option value="content">Names + content</option>
-            </select>
+            <div id="search-mode" class="search-mode-group" role="group" aria-label="Windows Search mode" hidden>
+              <button class="search-mode-button active" type="button" data-search-mode="filename" aria-pressed="true">Names</button>
+              <button class="search-mode-button" type="button" data-search-mode="content" aria-pressed="false">Names + content</button>
+            </div>
             <span id="item-count">—</span>
           </div>
         </div>
@@ -100,8 +101,11 @@
             <button id="extract-button" class="small-action" type="button" hidden aria-label="Extract selected ZIP">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 19h16"/></svg>
             </button>
-            <button id="download-button" class="small-action" type="button" aria-label="Save selected files">
+            <button id="download-button" class="small-action" type="button" aria-label="Save selected files" title="Save selected files">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 19h16"/></svg>
+            </button>
+            <button id="reveal-button" class="small-action" type="button" hidden aria-label="Show selected item in File Explorer" title="Show in File Explorer">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M12 12h5m-2-2 2 2-2 2"/></svg>
             </button>
             <button id="clear-selection" class="icon-button compact" type="button" aria-label="Clear selection" title="Clear selection">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
@@ -142,7 +146,7 @@
       <button id="close-preview" class="icon-button" type="button" aria-label="Close preview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
     </div>
     <div id="preview-content" class="preview-content"></div>
-    <div class="dialog-footer"><button id="preview-download" class="button button-secondary" type="button">Download file</button><button id="preview-close-bottom" class="button button-primary" type="button">Done</button></div>
+    <div class="dialog-footer"><button id="preview-open-native" class="button button-secondary" type="button" hidden>Open in Windows</button><button id="preview-download" class="button button-secondary" type="button">Download file</button><button id="preview-close-bottom" class="button button-primary" type="button">Done</button></div>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

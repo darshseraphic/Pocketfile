@@ -4,7 +4,7 @@
 
 **A local-first file hub for Chromium browsers.** On Windows, PocketFiles can browse approved folders through a native filesystem host; browser-based folder access remains available as a fallback.
 
-PocketFiles is a Manifest V3 extension for desktop Chromium browsers. The current project snapshot is **0.6.1** and requires **Chrome 116 or later**. It is installed locally using the browser's **Load unpacked** option.
+PocketFiles is a Manifest V3 extension for desktop Chromium browsers. The current project snapshot is **0.7.5** and requires **Chrome 116 or later**. It is installed locally using the browser's **Load unpacked** option.
 
 ## Features
 
@@ -14,10 +14,9 @@ PocketFiles is a Manifest V3 extension for desktop Chromium browsers. The curren
 - **Windows Search (Phase 2):** native mode queries Windows Search `SystemIndex` for indexed names or indexed content within the active approved root. Filename-like and zero-hit searches also use a bounded live filesystem fallback to find files in unindexed folders such as `obj/`; content search remains dependent on Windows indexing. Browser mode retains its local search index.
 - **Views:** browser mode includes All files, Recent, and Favorites; both modes support list or grid layout.
 - **Virtualized lists:** mount only the visible portion of large lists and search results.
-- **File previews:** browser mode previews images and PDFs, plus common text-based formats up to 2 MB.
-- **File actions:** browser mode can save files, create ZIP archives, and extract supported ZIP archives.
-- **Drag and drop:** browser mode supports compatible upload fields and copying dropped files into the connected folder.
-- **Multi-selection:** browser mode can select individual files and folders, select direct children, and run supported bulk actions.
+- **Native file operations (Phase 3):** Windows mode reads metadata, previews supported files through chunked native reads, opens files in their default Windows app, reveals items in File Explorer, copies file/folder paths to the Windows clipboard, and creates/extracts ZIP archives locally.
+- **Browser file actions:** browser mode retains previews, downloads, ZIP creation/extraction, and supported drag-and-drop workflows.
+- **Multi-selection:** both modes support selection; Windows mode routes copy and ZIP actions through the native host while browser mode uses browser-managed handles.
 - **Themes:** follow the system theme by default or switch between light and dark appearance.
 
 ## Install PocketFiles
@@ -44,7 +43,7 @@ You can also download the repository as a ZIP and extract it. Keep the project i
 
 After changing extension files, return to the extensions page and select **Reload**.
 
-## Windows native integration (Phases 1–2)
+## Windows native integration (Phases 1–3)
 
 The Windows native host communicates with the extension using Chromium Native Messaging. It provides a versioned handshake, capability detection, native folder picker, approved-root registration, paged immediate-child directory listing, and Windows Search. The host stores approved root paths for the current Windows user in `%LOCALAPPDATA%\PocketFiles\native-roots.json`.
 
@@ -52,11 +51,11 @@ In native mode, browsing asks Windows for the contents of the directory currentl
 
 ### Windows Search
 
-When a native root is active, searching queries the local Windows Search `SystemIndex` catalogue through `ISearchQueryHelper` and the Windows Search OLE DB provider. The **Names** mode searches indexed filenames and item display names. **Names + content** also searches indexed file content when Windows has indexed that content and a suitable file-type filter is available. Searches are scoped recursively to the currently active approved root. Results are mapped to root-relative PocketFiles records, returned in batches of up to 100, and capped at 5,000 results per query. A new query cancels the previous request on a best-effort basis.
+When a native root is active, searching queries the local Windows Search `SystemIndex` catalogue through `ISearchQueryHelper` and the Windows Search OLE DB provider. The two native search-mode buttons are **Names** and **Names + content**. **Names** searches indexed filenames and item display names; **Names + content** also searches indexed file content when Windows has indexed that content and a suitable file-type filter is available. Searches are scoped recursively to the currently active approved root. Results are mapped to root-relative PocketFiles records, returned in batches of up to 100, and capped at 5,000 results per query. A new query cancels the previous request on a best-effort basis.
 
 Windows Search may omit files in excluded or unindexed locations. For filename-like queries (such as `project.nuget.cache`) and queries with no indexed matches, PocketFiles supplements `SystemIndex` with a bounded live scan of the selected root. The live fallback checks at most 500,000 entries or 30 seconds, never follows reparse points, and does not create a persistent PocketFiles search catalogue. Indexed-content matches still depend on Windows' configured filters and index coverage. Browser mode continues to use its local index and search worker.
 
-Native file preview/open, file reading/writing, downloads, drag-and-drop, ZIP operations, and Recent/Favorites across all directories are not yet wired to the Windows provider; they remain available in browser mode where supported. See [the Windows Native Host notes](native-host/windows/README.md) for installation, search behavior, troubleshooting, and uninstall instructions.
+Phase 3 adds native file metadata, chunked file reads, in-app previews for supported images/PDFs/text files, opening with the Windows default application, revealing items in File Explorer, CF_HDROP clipboard copy, and native ZIP creation/extraction. Native operations are confined to the selected approved root, reject child reparse points, and run locally. See [the Windows Native Host notes](native-host/windows/README.md) for installation, operation limits, security behavior, troubleshooting, and uninstall instructions.
 
 ## How PocketFiles works
 
@@ -103,7 +102,7 @@ The master checkbox beside the selection count selects or clears **all indexed d
 
 ### 6. ZIP and file operations
 
-ZIP creation, extraction, saving, preview, and browser drag-and-drop remain available in browser folder mode. They are not yet wired to the Windows native provider; the native-mode UI hides or disables those actions until later phases. Native Windows Search is available separately and does not enable native file-content preview or opening.
+In Windows native mode, selected files and folders can be copied to the Windows clipboard (paste with Ctrl+V in File Explorer), archived directly in the current directory, or revealed in File Explorer. A single selected ZIP can be extracted into a new subfolder. Selecting a file opens its PocketFiles preview; supported previews read file data through bounded native chunks, while **Open in Windows** launches the default application. Downloads are supported up to 256 MB per operation. Browser mode retains its browser-managed preview, ZIP, save, and drag-and-drop workflows.
 
 ## Data, privacy, and permissions
 
@@ -159,3 +158,8 @@ The tests cover the existing browser index/search behavior, native message frami
 ## License
 
 See [`LICENSE.txt`](LICENSE.txt) for the project's source-available license terms. Review the license before modifying, redistributing, or using the software commercially.
+
+
+### Folder picker fallback (0.7.2)
+
+Windows-native folder selection remains the primary path. If the native host is unavailable, use the separate **Use browser picker** button. This button calls the browser File System Access picker directly from a user click, avoiding Chromium `DOMException` errors caused by losing transient user activation during an asynchronous native-host connection attempt.

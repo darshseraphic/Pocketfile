@@ -1,4 +1,4 @@
-# PocketFiles Windows Native Host (Phase 2)
+# PocketFiles Windows Native Host (Phases 1–3)
 
 The Windows native host connects PocketFiles to the local Windows filesystem and Windows Search index. It is a separate native component; loading the extension alone does not install it.
 
@@ -32,7 +32,7 @@ From this directory, run:
 
 Use `-Browser Edge` when PocketFiles is installed in Edge.
 
-## What Phase 2 provides
+## What the native host provides
 
 ### Native filesystem browsing
 
@@ -57,6 +57,17 @@ Native browsing does not create or consult PocketFiles' IndexedDB file catalogue
 
 Windows Search only returns results represented in its index. For filename-like and zero-hit queries, PocketFiles supplements those results with a bounded, on-demand traversal of the approved root. That fallback is limited to 500,000 entries or 30 seconds per request and marks its status as partial if either limit is reached. It skips reparse points and does not persist a second search catalogue. Content search still depends on Windows indexing options and supported file-type filters; the filename fallback cannot search inside file contents.
 
+### Native file operations (Phase 3)
+
+- `getMetadata` returns current file/folder metadata directly from Windows, including size, timestamps, extension, hidden/read-only flags, and a MIME hint.
+- `openFile` opens a validated file or directory with its Windows shell association; `revealInExplorer` opens File Explorer at a validated directory or highlights a validated file.
+- `copyToClipboard` places selected approved-root file/folder paths on the Windows clipboard as `CF_HDROP`, allowing paste into File Explorer. It does not make a second copy by itself.
+- `readFileChunk` reads files in at most 480 KiB chunks, keeping base64 response messages safely below Chromium's 1 MB Native Messaging limit.
+- `createZip` creates an archive in a selected destination directory, preserves root-relative paths, chooses a unique output name, and skips reparse points.
+- `extractZip` creates a new unique subfolder, rejects path traversal/absolute paths, Unix symbolic links, Windows reparse-point entries, and reserved Windows device names; never overwrites existing files; and limits extraction to 20,000 entries and 1 GiB of expanded data.
+
+The extension currently previews supported images and PDFs up to 40 MB, common text formats up to 2 MB, and downloads files up to 256 MB. These UI read limits avoid unbounded memory usage; `readFileChunk` itself remains a bounded low-level operation. The native host accepts only root-relative item paths that resolve inside the active registered root. Operations do not follow child symbolic links, junctions, or other reparse points.
+
 ## Search troubleshooting
 
 - **Windows Search unavailable:** filename searches can still use the live filesystem fallback. Enable the Windows Search service to restore indexed-content search.
@@ -70,7 +81,7 @@ Windows Search only returns results represented in its index. For filename-like 
 
 Registered roots are stored in `%LOCALAPPDATA%\PocketFiles\native-roots.json`. The extension remembers the active root ID in extension-local storage. Search requests run locally through the native host; no search text, filenames, or file content is sent to a PocketFiles server. `System.Search.Contents` is used only as a query restriction and is not selected or returned as content data.
 
-The host exposes specific filesystem and search operations, not a shell or arbitrary command-execution interface. It runs as the current Windows user and does not require administrator privileges. The Native Messaging manifest allows only the exact extension ID supplied during installation.
+The host exposes specific filesystem and search operations, not a shell or arbitrary command-execution interface. The `openFile` operation delegates one user-selected, root-confined item to its registered Windows shell association; it does not accept a command line or arbitrary executable. It runs as the current Windows user and does not require administrator privileges. The Native Messaging manifest allows only the exact extension ID supplied during installation.
 
 ## Uninstall
 

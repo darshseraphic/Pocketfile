@@ -20,6 +20,13 @@ internal static class NativeOperations
             "registerRoot" => RegisterRoot(GetString(parameters, "path")),
             "removeRoot" => RemoveRoot(GetString(parameters, "rootId")),
             "listDirectory" => ListDirectory(parameters),
+            "getMetadata" => WindowsFileOperations.GetMetadata(parameters),
+            "openFile" => WindowsFileOperations.OpenFile(parameters),
+            "revealInExplorer" => WindowsFileOperations.RevealInExplorer(parameters),
+            "copyToClipboard" => WindowsFileOperations.CopyToClipboard(parameters),
+            "readFileChunk" => WindowsFileOperations.ReadFileChunk(parameters),
+            "createZip" => WindowsFileOperations.CreateZip(parameters),
+            "extractZip" => WindowsFileOperations.ExtractZip(parameters),
             "cancelSearch" => CancelSearch(parameters),
             _ => throw new NativeHostException("unknown_method", $"The method '{method}' is not supported by this native host.")
         };
@@ -29,7 +36,7 @@ internal static class NativeOperations
     {
         protocol = "pocketfiles.native",
         protocolVersion = ProtocolVersion,
-        hostVersion = "0.6.1",
+        hostVersion = "0.7.3",
         platform = "windows",
         capabilities = Capabilities()
     };
@@ -42,7 +49,19 @@ internal static class NativeOperations
         listDirectory = true,
         directoryPaging = true,
         maxPageSize = MaxPageSize,
-        filePreview = false,
+        filePreview = true,
+        fileMetadata = true,
+        openFile = true,
+        revealInExplorer = true,
+        nativeClipboardCopy = true,
+        chunkedFileRead = true,
+        zipCreation = true,
+        zipExtraction = true,
+        maximumReadChunkBytes = 491520,
+        maximumClipboardItems = 500,
+        maximumZipEntries = 100000,
+        maximumExtractEntries = 20000,
+        maximumExtractBytes = 1073741824,
         windowsSearch = true,
         filenameSearch = true,
         indexedContentSearch = true,
@@ -63,6 +82,21 @@ internal static class NativeOperations
 
     private static object SelectRoot()
     {
+        // Native messaging hosts are launched without a visible main window.
+        // Supplying an explicit top-most owner keeps the picker in front of the
+        // browser instead of allowing it to open behind the side panel.
+        using var owner = new Form
+        {
+            FormBorderStyle = FormBorderStyle.None,
+            ShowInTaskbar = false,
+            StartPosition = FormStartPosition.CenterScreen,
+            Size = new System.Drawing.Size(1, 1),
+            Opacity = 0,
+            TopMost = true
+        };
+        owner.Show();
+        owner.Activate();
+
         using var picker = new FolderBrowserDialog
         {
             Description = "Choose a folder for PocketFiles to browse.",
@@ -70,7 +104,16 @@ internal static class NativeOperations
             ShowNewFolderButton = false
         };
 
-        DialogResult result = picker.ShowDialog();
+        DialogResult result;
+        try
+        {
+            result = picker.ShowDialog(owner);
+        }
+        finally
+        {
+            owner.Close();
+        }
+
         if (result != DialogResult.OK || string.IsNullOrWhiteSpace(picker.SelectedPath))
             return new { cancelled = true, root = (RootEntry?)null };
 

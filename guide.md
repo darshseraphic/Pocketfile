@@ -46,7 +46,7 @@ Native browsing requests live directory contents from Windows. Opening a folder 
 
 When a Windows native root is active, the search box queries Windows Search's local `SystemIndex` catalogue rather than `search-worker.js`.
 
-The search-mode selector provides:
+The two search-mode buttons provide:
 
 - **Names:** search indexed filenames and item display names.
 - **Names + content:** search names and indexed file content where Windows has a supported filter and has indexed that content.
@@ -55,7 +55,17 @@ Searches are scoped recursively to the currently approved root. Results are mapp
 
 Windows Search remains the primary search source. For filename queries that look like a full filename (for example, `project.nuget.cache`) and for queries with no indexed matches, PocketFiles also performs a bounded, on-demand scan of the currently approved folder. This catches files in unindexed build directories such as `obj/` without creating a persistent PocketFiles catalogue. The live fallback is limited to 500,000 directory entries or 30 seconds per request, whichever comes first; if either limit is reached, the status indicates that the scan was partial. It never follows symbolic links, junctions, or other reparse points. Content search still depends on Windows' file-type indexing settings and installed content filters. When the query can only be evaluated by file contents, excluded or unindexed content may not appear.
 
-Native mode currently supports direct browsing and Windows Search. Native file preview/open, file reading/writing, downloads, native file copy, drag-and-drop, ZIP operations, and Recent/Favorites across all directories are not yet wired to the Windows provider. Those capabilities remain available in browser mode where supported.
+Native mode supports direct browsing, Windows Search, and Phase 3 native file operations:
+
+- **Metadata:** fetch current size, timestamps, type, extension, hidden/read-only state, and MIME hint directly from Windows.
+- **Preview and reading:** reads file data in bounded 480 KiB native-message chunks. The side panel previews images and PDFs up to 40 MB and common text formats up to 2 MB. Downloads are currently limited to 256 MB per operation to avoid unbounded extension memory use.
+- **Open:** use the Windows default application for the selected file.
+- **Reveal:** open File Explorer with the selected item highlighted, or open the selected directory.
+- **Copy:** copy selected file/folder paths to the Windows clipboard as `CF_HDROP`; paste in File Explorer with Ctrl+V. This is a clipboard copy operation, not a recursive duplicate-copy into another PocketFiles root.
+- **ZIP creation:** create an archive directly in the current directory. Reparse-point items are skipped and output names are made unique.
+- **ZIP extraction:** extract into a new uniquely named subfolder beside the archive. The extractor rejects absolute/traversal paths, Unix symbolic links, Windows reparse-point entries, and reserved Windows device names; it caps archives at 20,000 entries and 1 GiB of expanded data, and does not overwrite existing items.
+
+All Phase 3 native operations require paths relative to the active approved root. Child symbolic links, junctions, and other reparse points are not followed. Browser mode continues to use its existing browser-managed file operations and fallback search implementation.
 
 ## 5. Use browser folder mode (fallback)
 
@@ -93,3 +103,8 @@ Use `-Browser Edge` for Edge. The script removes the browser's Native Messaging 
 - **ZIP extraction fails:** the built-in reader supports Store and Deflate entries. Encrypted archives and ZIP64 are not supported.
 
 For security details, see [security.md](security.md). For host-specific setup notes, see [`native-host/windows/README.md`](native-host/windows/README.md).
+
+
+## Folder picker fallback
+
+Use **Connect folder** or **Change folder** for the Windows-native picker. If the native host is unavailable or the Windows picker fails, PocketFiles exposes **Use browser picker** as a separate action. Click that button directly to open the browser folder dialog; do not trigger the browser picker through an automatic native-host fallback because Chromium requires a live user gesture.

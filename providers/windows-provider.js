@@ -74,6 +74,113 @@ export class WindowsProvider {
     };
   }
 
+
+  async getMetadata(rootId, relativePath) {
+    this.#assertConnected();
+    const result = await this.bridge.request('getMetadata', {
+      rootId,
+      relativePath: requireRelativePath(relativePath)
+    });
+    return normalizeMetadata(result);
+  }
+
+  async openFile(rootId, relativePath) {
+    this.#assertConnected();
+    return this.bridge.request('openFile', {
+      rootId,
+      relativePath: requireRelativePath(relativePath)
+    }, { timeoutMs: 30_000 });
+  }
+
+  async revealInExplorer(rootId, relativePath) {
+    this.#assertConnected();
+    return this.bridge.request('revealInExplorer', {
+      rootId,
+      relativePath: requireRelativePath(relativePath)
+    }, { timeoutMs: 30_000 });
+  }
+
+  async copyToClipboard(rootId, paths) {
+    this.#assertConnected();
+    const safePaths = normalizePathList(paths, 500);
+    if (!safePaths.length) throw new NativeBridgeError('Select at least one item to copy.', 'empty_selection');
+    return this.bridge.request('copyToClipboard', { rootId, paths: safePaths }, { timeoutMs: 60_000 });
+  }
+
+  async readFile(rootId, relativePath, {
+    maxBytes = 100 * 1024 * 1024,
+    signal,
+    onProgress
+  } = {}) {
+    this.#assertConnected();
+    const path = requireRelativePath(relativePath);
+    const metadata = await this.getMetadata(rootId, path);
+    if (metadata.kind !== 'file') throw new NativeBridgeError('The selected item is a folder, not a file.', 'not_a_file');
+    if (metadata.size > maxBytes) {
+      throw new NativeBridgeError(`This file is ${formatBytes(metadata.size)}. The current read limit is ${formatBytes(maxBytes)}.`, 'file_too_large');
+    }
+
+    const chunkSize = 480 * 1024;
+    const chunks = [];
+    let offset = 0;
+    while (offset < metadata.size) {
+      if (signal?.aborted) throw new NativeBridgeError('The file read was cancelled.', 'aborted');
+      const result = await this.bridge.request('readFileChunk', {
+        rootId,
+        relativePath: path,
+        offset,
+        length: Math.min(chunkSize, metadata.size - offset),
+        expectedSize: metadata.size,
+        expectedModified: metadata.modified
+      }, { timeoutMs: 60_000, signal });
+      if (typeof result.data !== 'string' || !Number.isFinite(Number(result.nextOffset)) || Number(result.nextOffset) <= offset || Number(result.totalLength) !== metadata.size || Number(result.modified) !== metadata.modified) {
+        throw new NativeBridgeError('The native host returned an invalid file chunk.', 'invalid_file_chunk');
+      }
+      const binary = atob(result.data);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+      chunks.push(bytes);
+      offset = Number(result.nextOffset);
+      onProgress?.({ loaded: offset, total: metadata.size });
+    }
+
+    const blob = new Blob(chunks, { type: metadata.contentType || 'application/octet-stream' });
+    return new File([blob], metadata.name, {
+      type: metadata.contentType || 'application/octet-stream',
+      lastModified: metadata.modified || Date.now()
+    });
+  }
+
+  async createZip(rootId, paths, destinationRelativePath = '', { archiveName } = {}) {
+    this.#assertConnected();
+    const safePaths = normalizePathList(paths, 500);
+    if (!safePaths.length) throw new NativeBridgeError('Select at least one file or folder to archive.', 'empty_selection');
+    const result = await this.bridge.request('createZip', {
+      rootId,
+      paths: safePaths,
+      destinationRelativePath: normalizeRelativePath(destinationRelativePath),
+      ...(archiveName ? { archiveName: String(archiveName) } : {})
+    }, { timeoutMs: 10 * 60 * 1000 });
+    return normalizeEntry({
+      name: result.name,
+      path: result.path,
+      kind: 'file',
+      size: result.size,
+      modified: result.modified,
+      isReparsePoint: false
+    });
+  }
+
+  async extractZip(rootId, archiveRelativePath, destinationRelativePath = '') {
+    this.#assertConnected();
+    const result = await this.bridge.request('extractZip', {
+      rootId,
+      archiveRelativePath: requireRelativePath(archiveRelativePath),
+      destinationRelativePath: normalizeRelativePath(destinationRelativePath)
+    }, { timeoutMs: 10 * 60 * 1000 });
+    return result;
+  }
+
   async search(query, {
     rootId,
     mode = 'filename',
@@ -173,6 +280,43 @@ function normalizeSearchResult(item) {
     native: true,
     searchSource: 'windows-search'
   };
+}
+
+function requireRelativePath(value) {
+  const normalized = normalizeRelativePath(value);
+  if (!normalized || normalized.split('/').some((part) => part === '..' || part.includes(':') || part.includes('\0'))) {
+    throw new NativeBridgeError('A safe path relative to the approved folder is required.', 'invalid_relative_path');
+  }
+  return normalized;
+}
+
+function normalizePathList(paths, maximum) {
+  if (!Array.isArray(paths)) throw new NativeBridgeError('A list of relative paths is required.', 'invalid_request');
+  if (paths.length > maximum) throw new NativeBridgeError(`Select no more than ${maximum} items at once.`, 'selection_limit');
+  return [...new Set(paths.map(requireRelativePath))];
+}
+
+function normalizeMetadata(metadata) {
+  if (!metadata || typeof metadata.name !== 'string' || typeof metadata.path !== 'string') {
+    throw new NativeBridgeError('The native host returned invalid file metadata.', 'invalid_response');
+  }
+  return {
+    ...normalizeEntry(metadata),
+    created: Number(metadata.created) || 0,
+    accessed: Number(metadata.accessed) || 0,
+    extension: String(metadata.extension || ''),
+    isHidden: Boolean(metadata.isHidden),
+    isReadOnly: Boolean(metadata.isReadOnly),
+    contentType: String(metadata.contentType || 'application/octet-stream')
+  };
+}
+
+function formatBytes(value) {
+  const bytes = Math.max(0, Number(value) || 0);
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function emptySearchPage(mode, offset, limit) {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { buildDirectoryChildrenIndex, calculateVirtualWindow, mergeRecordPage, shouldLoadNextPage } from '../list-utils.js';
+import { buildDirectoryChildrenIndex, calculateVirtualWindow, canLoadMoreDirectoryPage, mergeRecordPage, shouldLoadNextPage } from '../list-utils.js';
 
 const sidepanelSource = await readFile(new URL('../sidepanel.js', import.meta.url), 'utf8');
 const cssSource = await readFile(new URL('../sidepanel.css', import.meta.url), 'utf8');
@@ -155,4 +155,37 @@ test('dragstart handler stays synchronous and uses the paged record cache', () =
   assert.doesNotMatch(handler, /\bawait\b/);
   assert.match(handler, /state\.recordMap\.get\(path\)/);
   assert.match(handler, /event\.preventDefault\(\)/);
+});
+
+
+test('directory paging stops after the final page and while another page is loading', () => {
+  assert.equal(canLoadMoreDirectoryPage({ hasMore: true, loading: false, hasQuery: false, view: 'all' }), true);
+  assert.equal(canLoadMoreDirectoryPage({ hasMore: false, loading: false, hasQuery: false, view: 'all' }), false);
+  assert.equal(canLoadMoreDirectoryPage({ hasMore: true, loading: true, hasQuery: false, view: 'all' }), false);
+  assert.equal(canLoadMoreDirectoryPage({ hasMore: true, loading: false, hasQuery: true, view: 'all' }), false);
+  assert.equal(canLoadMoreDirectoryPage({ hasMore: true, loading: false, hasQuery: false, view: 'favorites' }), false);
+});
+
+test('virtual rendering has no paging side effects and scroll paging is frame-coalesced', () => {
+  const renderStart = sidepanelSource.indexOf('function renderVirtualWindow(force = false) {');
+  const renderEnd = sidepanelSource.indexOf('  function render() {', renderStart);
+  assert.ok(renderStart >= 0 && renderEnd > renderStart, 'virtual renderer should be present');
+  const renderer = sidepanelSource.slice(renderStart, renderEnd);
+  assert.doesNotMatch(renderer, /loadMoreDirectoryPage\(/);
+  assert.doesNotMatch(renderer, /loadMoreSearchResults\(/);
+
+  const bindStart = sidepanelSource.indexOf('function bindEvents() {');
+  const bindEnd = sidepanelSource.indexOf('  }', bindStart);
+  const bindSection = sidepanelSource.slice(bindStart, bindStart + 5000);
+  assert.match(bindSection, /fileListScrollFrame = requestAnimationFrame\(/);
+  assert.match(bindSection, /renderVirtualWindow\(false\)/);
+});
+
+test('native pagination is guarded by hasMore before interpreting a null cursor as offset zero', () => {
+  const start = sidepanelSource.indexOf('async function loadMoreDirectoryPage() {');
+  const end = sidepanelSource.indexOf('  async function loadMoreSearchResults()', start);
+  assert.ok(start >= 0 && end > start, 'directory paging function should be present');
+  const handler = sidepanelSource.slice(start, end);
+  assert.match(handler, /canLoadMoreDirectoryPage\(/);
+  assert.ok(handler.indexOf('canLoadMoreDirectoryPage(') < handler.indexOf('if (state.nativeMode)'));
 });

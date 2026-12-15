@@ -32,6 +32,11 @@ export function shouldLoadNextPage({ scrollTop = 0, clientHeight = 0, scrollHeig
   return scrollTop + clientHeight >= Math.max(0, scrollHeight - threshold);
 }
 
+/** Guard directory paging so an exhausted native page cannot be requested again. */
+export function canLoadMoreDirectoryPage({ hasMore = false, loading = false, hasQuery = false, view = 'all' } = {}) {
+  return Boolean(hasMore && !loading && !hasQuery && view === 'all');
+}
+
 /** Build a reusable, sorted parent-directory -> direct-children lookup. */
 export function buildDirectoryChildrenIndex(records = []) {
   const childrenByParent = new Map();

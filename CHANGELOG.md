@@ -1,6 +1,87 @@
 # Changelog
 
+## [0.7.5] - 2026-12-16
+
+### Fixed
+- Prevent native directory pagination from requesting the first page again after the final page has been reached. The native provider clears its continuation cursor on the final page, so treating a null cursor as offset zero could repeatedly reload results when scrolling near the bottom.
+- Apply a shared paging guard for exhausted directories, active page requests, active searches, and non-directory views.
+- Remove pagination side effects from virtual-window rendering; only the scroll handler can request another page, preventing duplicate requests from render plus scroll events.
+
+### Improved
+- Coalesce high-frequency wheel, touch, and trackpad scroll events into one virtual-list render per animation frame.
+- Keep visible-window virtualization independent from asynchronous paging so scrolling remains responsive while additional entries load.
+- Update extension and package metadata to version 0.7.5.
+
+### Tests
+- Add regression coverage for exhausted-page guards and single-source scroll paging.
+
+## [0.7.4] - 2026-12-16
+
+### Changed
+- Replace the Windows Search mode dropdown with two directly selectable segmented buttons: **Names** and **Names + content**.
+- Add clear selected-state styling, pressed-state accessibility attributes, keyboard focus indication, and compact responsive layout for narrow side panels.
+- Preserve the existing search mode values and native provider request behavior; selecting a mode immediately reruns the current query.
+- Keep **Names** selected by default and preserve that choice while switching between native UI states during the current side-panel session.
+- Update extension, package, and side-panel version metadata to 0.7.4.
+
+### Tests
+- Add regression coverage confirming the search-mode control uses accessible buttons rather than a select element and that both modes continue routing through the native search provider.
+
+## [0.7.3] - 2026-12-16
+
+### Fixed
+- Fix Windows native host compilation failure caused by calling the generated `System.Windows.Forms.ApplicationConfiguration` type from a console-subsystem Native Messaging host.
+- Keep the native host as `OutputType=Exe` so Chrome can communicate over standard input/output, and initialize WinForms directly with `Application.SetHighDpiMode`, `Application.EnableVisualStyles`, and `Application.SetCompatibleTextRenderingDefault`.
+- Preserve the STA startup required by the native folder picker and clipboard operations.
+- Update extension, package, side-panel, and native host version metadata to 0.7.3.
+- Update the folder-picker startup regression test to assert the supported direct WinForms initialization sequence.
+
+## [0.7.2] - 2026-12-16
+
+### Fixed
+- Prevent browser folder-picker `DOMException` by separating Windows-native and browser picker flows.
+- Do not invoke `showDirectoryPicker()` after an asynchronous Native Messaging handshake, which can consume Chromium transient user activation.
+- Add an explicit **Use browser picker** fallback button that invokes the browser picker directly from its own click gesture.
+- Keep Windows-native folder selection as the primary path and preserve the active root when native selection is cancelled or fails.
+- Improve folder-selection diagnostics with error name, message, native error code, and stack details in the console.
+
+## 0.7.1 - Folder picker reliability fix
+
+- Route the primary folder action consistently through the native-first folder selection flow.
+- Prevent an old browser directory handle with denied permission from intercepting the user's request to choose a new Windows folder.
+- Add visible busy and status feedback while the native folder picker is opening.
+- Preserve the previously active folder when the user cancels folder selection.
+- Give the Windows folder picker an explicit top-most owner window so it does not open behind the browser side panel.
+- Initialize Windows Forms at native-host startup for reliable native dialog and clipboard operation setup.
+
 Notable user-facing changes are recorded here. This file records the original `0.4.2` browser-mode baseline and the `0.5.0`/`0.6.x` Windows native integration work. Earlier release dates and version-by-version details were not present in the supplied project materials, so they are not inferred here.
+
+## 0.7.0 — Native File Operations, Phase 3
+
+### Windows native file operations
+- Add direct file/folder metadata retrieval from Windows, including size, timestamps, extension, hidden/read-only state, and a MIME hint.
+- Add `openFile` to open a validated item with its Windows default application and `revealInExplorer` to show an item in File Explorer.
+- Add native `CF_HDROP` clipboard copy so selected files and folders can be pasted into File Explorer without reading their contents into the extension.
+- Add bounded chunked file reads (maximum 480 KiB raw per native-messaging response) and route Windows previews and downloads through the native provider.
+- Add native ZIP creation in the current directory, with unique archive names and reparse-point skipping.
+- Add native ZIP extraction into a unique new subfolder, with path traversal/absolute-path rejection, Unix symbolic-link and Windows reparse-point rejection, reserved-device-name validation, no-overwrite behavior, a 20,000-entry cap, and a 1 GiB expanded-size cap.
+
+### Side-panel integration
+- Enable Copy, ZIP creation, ZIP extraction, and Save in Windows native mode.
+- Add a selected-item **Show in File Explorer** action.
+- Add **Open in Windows** to the native file preview dialog.
+- Use Windows metadata and chunked native file reading for previews and downloads instead of browser-managed file handles.
+- Keep the browser File System Access mode and its existing operations as a fallback.
+
+### Security and compatibility
+- Add a shared approved-root path resolver for native file operations; reject absolute paths, traversal segments, invalid path segments, and child reparse points.
+- Keep Native Messaging payloads below the 1 MB frame limit by reading files in bounded chunks.
+- Advertise Phase 3 operations and limits through native host capability detection.
+- Update the extension and native host version to 0.7.0.
+
+### Tests
+- Add provider contract tests for metadata, open/reveal, clipboard, ZIP operations, and chunked reads.
+- Add contract checks for native operation dispatch, path confinement, ZIP safety limits, and side-panel routing.
 
 ## 0.6.1 — Unindexed filename search fallback
 
@@ -109,6 +190,6 @@ Notable user-facing changes are recorded here. This file records the original `0
 
 ## Notes
 
-- The extension manifest version is `0.6.1`.
-- Native file Copy requires the optional Desktop Bridge to be installed and registered for the correct browser extension ID.
-- ZIP handling is classic ZIP; encrypted archives and ZIP64 archives are not supported by the included extractor.
+- The extension manifest version is `0.7.1`.
+- Browser-mode file Copy uses the optional Desktop Bridge; Windows native mode copies approved-root paths directly to the Windows clipboard through `com.pocketfiles.native`.
+- Browser-mode ZIP extraction supports its documented Store/Deflate format subset. Native-mode ZIP operations use .NET ZIP support; encrypted archives are not supported.
