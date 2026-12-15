@@ -1,81 +1,75 @@
 # Setup guide
 
-This guide covers the current PocketFiles extension in the project root. The folder to load must contain the top-level `manifest.json`.
+PocketFiles is a Chromium Manifest V3 extension. On Windows, Phase 1 adds an optional native host for direct folder browsing. The original browser File System Access mode remains as a fallback.
 
-## Install the extension
+## 1. Load the extension
 
 1. Extract the project folder and keep it in a location you control.
 2. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge.
 3. Enable **Developer mode**.
-4. Select **Load unpacked** and choose the project root folder — the folder containing `manifest.json`, `sidepanel.html`, and `background.js`.
+4. Select **Load unpacked** and choose the project root — the folder containing `manifest.json`, `sidepanel.html`, and `background.js`.
 5. Pin PocketFiles if desired, then open it from the toolbar.
-6. Select **Connect folder**, choose a folder, and grant access when prompted.
 
-The included `sample-files/` folder is available for a first test. PocketFiles asks for read/write access because it can add files and extract ZIP archives into the connected folder.
+## 2. Install the Windows Native Host (Phase 1)
 
-## Browse, search, and select
+The native host lets PocketFiles ask Windows for live directory listings. It is a separate application and must be installed once per browser profile/extension ID.
 
-The search-scope button below the search field cycles between **Discover** and **Entire folder** each time you tap it. **Discover** searches entries PocketFiles already knows about. **Entire folder** discovers nested directories when you submit a search.
+Requirements: Windows 10 or 11 (x64), Chrome or Edge, and the .NET 10 SDK on the machine used to build the host.
 
-The file list is progressively restored from the local index. PocketFiles loads the first 100 entries in the open directory and fetches further 100-entry pages as you scroll. It does not load the full catalogue into the side panel at startup. Newly discovered directory entries are saved in batches of up to 200.
-
-Click a folder to open it or a file to preview it. To start multi-selection, use the checkbox beside an item. Once at least one item is selected, clicking a file or folder row selects or deselects that item instead of opening the folder or previewing the file. The checkbox to the left of the selection count selects or clears every item currently shown. In **All files** view, that means the direct files and folders in the current folder. Select **Clear selection** to leave selection mode and restore normal open/preview behavior.
-
-## Install the Desktop Bridge
-
-The Desktop Bridge is optional. Install it only when you need to use **Copy** to paste files into Finder, File Explorer, or another file manager. ZIP and Save do not require it.
-
-Before installing, open the browser's extensions page and copy the PocketFiles extension ID. Keep the ID and browser name ready.
-
-### Windows
-
-Requirements: Python 3, available on `PATH`, and an internet connection for the installer's one-time PyInstaller setup.
-
-1. Open PowerShell in the project's `native-host/` folder.
-2. Run:
+1. Open `chrome://extensions` or `edge://extensions` and copy the 32-character PocketFiles extension ID.
+2. Open PowerShell in the project's `native-host/windows/` directory.
+3. Run the installer for the browser where PocketFiles is loaded:
 
    ```powershell
    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-   .\install-native-host-windows.ps1
+   .\Install-NativeHost.ps1 -ExtensionId YOUR_32_CHARACTER_EXTENSION_ID -Browser Chrome
    ```
 
-3. Enter the extension ID when prompted, then choose **Chrome** or **Edge** to match the browser where PocketFiles is installed.
-4. When the installer reports `Desktop Bridge installed.`, reload PocketFiles from the extensions page.
+   Replace `Chrome` with `Edge` for Microsoft Edge.
+4. Return to the extensions page and select **Reload** for PocketFiles.
+5. Open PocketFiles and select **Connect folder**. The native Windows folder picker appears. Choose the folder to register it.
 
-### macOS and Linux
+The installer builds a self-contained `win-x64` executable, writes the Native Messaging manifest, and registers the host in the current Windows user's registry hive. Administrator privileges are not required. The approved root list is stored at `%LOCALAPPDATA%\PocketFiles\native-roots.json`.
 
-Requirements: Python 3. On macOS, Xcode Command Line Tools are needed if `swift` is not available. On Linux, install `wl-clipboard` for Wayland or `xclip` for X11.
+PocketFiles remembers the last active root ID in extension-local storage and reconnects it when the host is available. Select **Change folder** to choose another directory. The host retains registered roots until they are removed or the local root file is deleted.
 
-1. Open Terminal in the project's `native-host/` folder.
-2. Run:
+### What Phase 1 supports
 
-   ```bash
-   chmod +x ./install-native-host-unix.sh
-   ./install-native-host-unix.sh
-   ```
+Native Windows mode provides the connection handshake, capability detection, native folder picker, root registration, and live immediate-child directory listings. PocketFiles requests another 100 entries as you scroll. It does not recursively scan folders or build its own IndexedDB catalogue in this mode.
 
-3. Enter the extension ID, then choose **Chrome**, **Edge**, or **Chromium**.
-4. Reload PocketFiles in the browser.
+Windows Search, filename/content search, file preview/open, download, native file copy, file writes, drag-and-drop, ZIP operations, and recent/favorites browsing are not part of Phase 1. Search and file-operation controls are unavailable while native mode is active. Those capabilities remain available in browser mode where supported.
 
-On macOS, install Xcode Command Line Tools with `xcode-select --install` if the `swift` command is missing.
+### Uninstall the Windows host
 
-## Use native Copy
+Run this in PowerShell from `native-host/windows/`:
 
-1. Connect a folder and select one or more files or folders.
-2. Select **Copy**.
-3. Paste into a supported destination with `Ctrl+V` on Windows/Linux or `Cmd+V` on macOS.
+```powershell
+.\Uninstall-NativeHost.ps1 -Browser Chrome
+```
 
-The bridge creates temporary copies in the operating system's `PocketFilesClipboard` temp folder and places those paths on the native file clipboard. Original files are not moved or modified. Staging folders older than seven days are cleaned during a later Copy operation.
+Use `-Browser Edge` for Edge. The script removes the browser's Native Messaging registration but leaves the native executable and approved-root data in place. To remove saved roots as well, delete `%LOCALAPPDATA%\PocketFiles` manually.
+
+## 3. Use browser folder mode (fallback)
+
+When the native host is not installed or cannot connect, **Connect folder** falls back to the browser's File System Access picker. Choose a folder and grant access when prompted. This mode stores a directory handle and discovered metadata in IndexedDB and retains the existing search, preview, ZIP, and other browser-supported workflows.
+
+The browser may request permission again after a restart. Select **Reconnect folder** to grant access to the previously saved browser folder. If its handle is no longer valid, select **Change folder**.
+
+## 4. Browse and select in browser mode
+
+The search-scope button cycles between **Discover** and **Entire folder**. Discover searches paths already present in the local index. Entire folder explicitly traverses nested directories before searching. Normal browsing discovers only the currently opened directory's immediate children.
+
+The browser-mode list loads the first 100 entries and fetches further pages as you scroll. Click a folder to open it or a file to preview it. Use checkboxes for multi-selection. Supported browser-mode actions include saving files and creating or extracting supported ZIP archives.
 
 ## Troubleshooting
 
-- **Copy says the Desktop Bridge is missing:** Check that the installer used the current extension ID and the correct browser. Run it again if the extension ID or install location changed, then reload PocketFiles.
-- **The folder needs permission after a browser restart:** PocketFiles can still show the saved metadata catalogue. Select **Reconnect folder** to grant access to the previously selected folder. You do not normally need to select the folder again. If the current directory was scanned less than five minutes ago, its cached entries are reused; select **Refresh** to check immediately. If the saved handle is no longer valid, use **Change folder** to choose it again.
-- **A file changed outside PocketFiles but is not listed yet:** Select **Refresh** to force an immediate scan of the current directory. Directory surfaces are cached for five minutes.
-- **The folder is unavailable:** Reconnect it and grant read/write permission again.
-- **Python is not found:** Install Python 3 and enable the option to add it to `PATH`, then reopen PowerShell or Terminal.
-- **macOS Copy fails:** Install Xcode Command Line Tools if `swift` is unavailable.
-- **Linux Copy fails:** Confirm that `wl-clipboard` or `xclip` is installed for the current display session.
-- **ZIP extraction fails:** The built-in reader supports Store and Deflate entries. Encrypted archives and ZIP64 are not supported.
+- **Windows host unavailable:** confirm the installer used the exact current extension ID and the same browser in which PocketFiles is installed. Reload the extension after installing.
+- **Extension ID changed:** rerun `Install-NativeHost.ps1` with the new ID.
+- **Native host build fails:** install the .NET 10 SDK, open a new PowerShell window, and rerun the installer.
+- **A registered folder is unavailable:** the drive may be disconnected, the folder may have moved, or Windows may deny access. Choose the folder again.
+- **A child folder will not open:** Phase 1 deliberately does not follow symbolic links, junctions, or other reparse-point directories.
+- **Browser folder permission is needed:** select **Reconnect folder** and grant browser permission again.
+- **A browser-mode file changed outside PocketFiles:** select **Refresh** to rescan the current directory surface.
+- **ZIP extraction fails:** the built-in reader supports Store and Deflate entries. Encrypted archives and ZIP64 are not supported.
 
-For security details, see [security.md](security.md). For the bridge implementation notes, see [`native-host/README.md`](native-host/README.md).
+For security details, see [security.md](security.md). For host-specific setup notes, see [`native-host/windows/README.md`](native-host/windows/README.md).

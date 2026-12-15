@@ -1,0 +1,9 @@
+{
+  "name": "com.pocketfiles.native",
+  "description": "PocketFiles Windows filesystem bridge",
+  "path": "C:\\PATH\\TO\\PocketFiles.NativeHost.exe",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://REPLACE_WITH_32_CHARACTER_EXTENSION_ID/"
+  ]
+}

@@ -17,6 +17,7 @@ import {
 import { DIRECTORY_SCAN_MAX_AGE_MS, FILE_METADATA_CONCURRENCY, VISIBLE_METADATA_HYDRATION_LIMIT, metadataNeedsHydration, resolveDirectoryHandle, scanDirectorySurfaceBatched } from './indexer.js';
 import { calculateVirtualWindow, mergeRecordPage, shouldLoadNextPage } from './list-utils.js';
 import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection } from './selection-utils.js';
+import { fileProviders } from './file-provider.js';
 
 (() => {
   const $ = (selector) => document.querySelector(selector);
@@ -24,6 +25,8 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
   const state = {
     root: null,
     current: null,
+    nativeMode: false,
+    nativeRoot: null,
     currentPath: [],
     records: [],
     recordMap: new Map(),
@@ -167,8 +170,31 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     if (chooseButton) chooseButton.hidden = label !== 'Reconnect folder';
   }
 
+  function setNativeModeUI(active) {
+    document.documentElement.dataset.provider = active ? 'windows' : 'browser';
+    const search = $('#search-input');
+    search.disabled = active;
+    search.placeholder = active ? 'Search will be available in Phase 2' : 'Search files and folders...';
+    $('#scope-toggle-button').hidden = active;
+    if (active) $('#search-hint').textContent = 'Live Windows directory browsing · search planned for Phase 2';
+    else updateSearchScopeUI();
+    for (const button of document.querySelectorAll('.view-tab')) {
+      button.hidden = active && button.dataset.view !== 'all';
+    }
+    for (const selector of ['#compress-button', '#copy-files-button', '#extract-button', '#download-button']) {
+      const button = $(selector);
+      if (button) button.hidden = active;
+    }
+    if (active) {
+      state.view = 'all';
+      state.searchQuery = '';
+      search.value = '';
+      updateTabs();
+    }
+  }
+
   function handleFolderAction() {
-    if (state.root && !state.permissionGranted) return reconnectSavedFolder();
+    if (state.root && !state.permissionGranted && !state.nativeMode) return reconnectSavedFolder();
     return connectFolder();
   }
 
@@ -239,12 +265,38 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
   async function connectFolder() {
     cancelEntireFolderScan();
+
+    // Prefer the Windows-native provider. If its host cannot connect, keep
+    // the existing File System Access API as a compatibility fallback.
+    let windows = null;
+    try {
+      windows = await fileProviders.connectWindows();
+    } catch (nativeError) {
+      console.info('PocketFiles Windows host is unavailable; using browser folder access:', nativeError?.message || nativeError);
+    }
+    if (windows) {
+      try {
+        const nativeRoot = await windows.selectRoot();
+        if (!nativeRoot) return;
+        await activateNativeRoot(nativeRoot);
+      } catch (nativeError) {
+        console.warn('PocketFiles could not activate the selected Windows folder:', nativeError);
+        setScan(false);
+        toast(nativeError?.message || 'Windows could not open that folder.');
+      }
+      return;
+    }
+
     if (!('showDirectoryPicker' in window)) {
-      toast('Folder access is not supported in this browser. Try Chrome or Edge on desktop.');
+      toast('Install the PocketFiles Windows Native Host to browse folders directly, or use Chrome/Edge folder access.');
       return;
     }
     try {
       const handle = await window.showDirectoryPicker({ id: 'pocketfiles-root', mode: 'readwrite' });
+      state.nativeMode = false;
+      state.nativeRoot = null;
+      fileProviders.useBrowser();
+      setNativeModeUI(false);
       const granted = await ensurePermission(handle, 'readwrite', true);
       if (!granted) { toast('Folder permission was not granted.'); return; }
 
@@ -303,6 +355,74 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
         console.error(error);
         toast('Could not connect that folder.');
       }
+    }
+  }
+
+  async function activateNativeRoot(nativeRoot, { announce = true } = {}) {
+    if (!nativeRoot?.id) throw new Error('The Windows provider returned an invalid folder.');
+    cancelEntireFolderScan();
+    state.nativeMode = true;
+    state.nativeRoot = nativeRoot;
+    fileProviders.useWindows();
+    state.rootId = nativeRoot.id;
+    state.root = { id: nativeRoot.id, name: nativeRoot.name, path: nativeRoot.path, native: true };
+    state.current = { name: nativeRoot.name, path: nativeRoot.path, native: true };
+    state.currentPath = [];
+    state.permissionGranted = true;
+    state.selected.clear();
+    state.records = [];
+    state.recordMap.clear();
+    state.directoryPageCursor = null;
+    state.directoryHasMore = false;
+    state.specialViewRecords = [];
+    state.visibleRecords = [];
+    state.virtualContent = null;
+    state.virtualRangeKey = null;
+    state.lastRenderContext = null;
+    state.searchResults = [];
+    state.searchResultPaths = [];
+    state.searchResultOffset = 0;
+    state.searchResultQuery = '';
+    state.searchQuery = '';
+    state.view = 'all';
+    resetSearchIndex();
+    clearDragFileCache();
+    setNativeModeUI(true);
+    setConnected(true, 'Windows connected');
+    setFolderActionLabel('Change folder');
+    setFooter('Windows filesystem · live directory listing');
+    setScan(true, `Reading ${nativeRoot.name}…`);
+    await chrome.storage.local.set({ nativeRootId: nativeRoot.id });
+    try {
+      await loadCurrentDirectoryPage({ reset: true, quiet: true });
+      setScan(false);
+      render();
+      if (announce) toast(`Connected to ${nativeRoot.name} through Windows`);
+    } catch (error) {
+      setScan(false);
+      setConnected(false, 'Folder unavailable');
+      setFooter('Windows could not read this registered folder');
+      render();
+      if (announce) toast(error?.message || `Could not read ${nativeRoot.name}.`);
+    }
+  }
+
+  async function initializeNativeProvider() {
+    try {
+      const windows = await fileProviders.connectWindows();
+      setConnected(true, 'Windows ready');
+      const [roots, saved] = await Promise.all([
+        windows.listRoots(),
+        chrome.storage.local.get('nativeRootId')
+      ]);
+      const savedRoot = roots.find((root) => root.id === saved.nativeRootId);
+      if (savedRoot) await activateNativeRoot(savedRoot, { announce: false });
+      else setFooter('Windows native host connected');
+      return true;
+    } catch (error) {
+      setConnected(false, 'Native host unavailable');
+      console.debug('PocketFiles native host is not available:', error?.message || error);
+      return false;
     }
   }
 
@@ -640,6 +760,12 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
   function queueSearch(query) {
     state.searchQuery = query;
+    if (state.nativeMode) {
+      state.searchResults = [];
+      state.searchResultPaths = [];
+      state.searchResultQuery = query;
+      return;
+    }
     const requestId = ++state.searchRequestId;
     state.searchResults = [];
     state.searchResultPaths = [];
@@ -741,6 +867,49 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
   async function loadCurrentDirectoryPage({ reset = false, quiet = false } = {}) {
     if (!state.rootId) return { records: [], hasMore: false };
+    if (state.nativeMode && state.nativeRoot) {
+      const path = state.currentPath.join('/');
+      const requestId = reset ? ++state.directoryPageRequestId : state.directoryPageRequestId;
+      const rootId = state.rootId;
+      if (reset) {
+        state.directoryPageCursor = null;
+        state.directoryHasMore = false;
+        replaceResidentRecords([], path);
+      }
+      if (!reset && state.directoryPageLoading && state.directoryPagePath === path) {
+        return { records: state.records, hasMore: state.directoryHasMore };
+      }
+      state.directoryPageLoading = true;
+      state.directoryPagePath = path;
+      try {
+        const offset = Number(state.directoryPageCursor) || 0;
+        const page = await fileProviders.windows.listDirectory(rootId, path, {
+          limit: state.directoryPageSize,
+          offset
+        });
+        if (requestId !== state.directoryPageRequestId || rootId !== state.rootId || !state.nativeMode || state.currentPath.join('/') !== path) return page;
+        const records = page.records.map((record) => ({ ...record, native: true, rootId }));
+        if (reset) replaceResidentRecords(records, path);
+        else {
+          state.records = mergeRecordPage(state.records, records);
+          cacheResidentRecords(records);
+        }
+        state.directoryPageCursor = page.nextCursor;
+        state.directoryHasMore = page.hasMore;
+        if (!quiet) render();
+        setFooter(`${page.totalCount.toLocaleString()} items · Windows filesystem`);
+        return { records, hasMore: page.hasMore, nextCursor: page.nextCursor };
+      } catch (error) {
+        console.warn('PocketFiles could not list this Windows folder:', error);
+        if (!quiet) toast(error?.message || 'Windows could not read this folder.');
+        throw error;
+      } finally {
+        if (requestId === state.directoryPageRequestId) {
+          state.directoryPageLoading = false;
+          state.directoryPagePath = null;
+        }
+      }
+    }
     const path = state.currentPath.join('/');
     if (!reset && state.directoryPageLoading && state.directoryPagePath === path) {
       return { records: state.records, hasMore: state.directoryHasMore };
@@ -779,6 +948,11 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
   }
 
   async function loadMoreDirectoryPage() {
+    if (state.nativeMode) {
+      try { await loadCurrentDirectoryPage({ reset: false, quiet: true }); render(); }
+      catch (_) {}
+      return;
+    }
     const currentPath = state.currentPath.join('/');
     if (!state.directoryHasMore || state.directoryPageLoading || $('#search-input').value.trim() || state.view !== 'all') return;
     const surfaceLockKey = `${state.rootId}\u0000${currentPath}`;
@@ -974,7 +1148,7 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
   }
 
   async function hydrateVisibleMetadata(records) {
-    if (!state.permissionGranted || !records?.length) return;
+    if (state.nativeMode || !state.permissionGranted || !records?.length) return;
     const candidates = records
       .filter((record) => record.kind === 'file' && metadataNeedsHydration(record) && !state.metadataHydrationInFlight.has(record.path))
       .slice(0, VISIBLE_METADATA_HYDRATION_LIMIT);
@@ -1266,6 +1440,11 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
   }
 
   async function refreshIndex() {
+    if (state.nativeMode) {
+      await loadCurrentDirectoryPage({ reset: true, quiet: true });
+      render();
+      return;
+    }
     const activeIndexing = state.indexingPromise;
     if (activeIndexing) await activeIndexing;
     if (state.fullFolderScanPromise) cancelEntireFolderScan();
@@ -1277,6 +1456,10 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
   async function resolveCurrentDirectory({ useCachedHandles = true } = {}) {
     if (!state.root) return;
+    if (state.nativeMode) {
+      state.current = { name: state.currentPath.at(-1) || state.nativeRoot.name, native: true };
+      return;
+    }
     const path = state.currentPath.join('/');
     if (!path) {
       state.current = state.root;
@@ -1298,6 +1481,20 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
   }
 
   async function openDirectoryRecord(record) {
+    if (state.nativeMode) {
+      if (record.isReparsePoint) {
+        toast('PocketFiles does not follow symbolic links or junctions in this phase.');
+        return;
+      }
+      state.currentPath = record.path.split('/').filter(Boolean);
+      state.current = { name: record.name, native: true };
+      state.selected.clear();
+      state.view = 'all';
+      updateTabs();
+      await loadCurrentDirectoryPage({ reset: true, quiet: true });
+      render();
+      return;
+    }
     const previousPath = state.currentPath;
     const previousHandle = state.current;
     const nextPath = record.path.split('/').filter(Boolean);
@@ -1521,7 +1718,7 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
       </button>
       <span class="row-actions">
         <button class="row-action favorite-button ${favorite ? 'is-favorite' : ''}" type="button" aria-label="${favorite ? 'Remove from' : 'Add to'} favorites" title="${favorite ? 'Remove favorite' : 'Add favorite'}"><svg viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg></button>
-        ${!isFolder ? `<button class="row-action download-one" type="button" aria-label="Download ${escapeHTML(record.name)}" title="Download"><svg viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 19h16"/></svg></button>` : ''}
+        ${!isFolder && !state.nativeMode ? `<button class="row-action download-one" type="button" aria-label="Download ${escapeHTML(record.name)}" title="Download"><svg viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 19h16"/></svg></button>` : ''}
       </span>
     </article>`;
   }
@@ -1539,6 +1736,14 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
 
   async function handleSelectVisibleChange(event) {
     const checked = event.currentTarget.checked;
+    if (state.nativeMode) {
+      for (const record of state.records) {
+        if (checked) state.selected.add(record.path);
+        else state.selected.delete(record.path);
+      }
+      render();
+      return;
+    }
     const queryActive = Boolean($('#search-input').value.trim());
     if (!queryActive && state.view === 'all') {
       // The master checkbox represents the whole current directory, not only
@@ -1568,6 +1773,8 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
         render();
       } else if (record.kind === 'directory') {
         await openDirectoryRecord(record);
+      } else if (state.nativeMode) {
+        toast('Native file preview and open actions are planned for a later phase.');
       } else {
         await previewRecord(record);
       }
@@ -1586,6 +1793,7 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
   }
 
   function handleFileListPointerOver(event) {
+    if (state.nativeMode) return;
     const row = event.target.closest?.('.file-row');
     if (!row || row.contains(event.relatedTarget)) return;
     const record = state.recordMap.get(row.dataset.path);
@@ -1593,6 +1801,7 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
   }
 
   function handleFileListDragStart(event) {
+    if (state.nativeMode) { event.preventDefault(); return; }
     const row = event.target.closest?.('.file-row');
     if (!row || !row.draggable || state.selected.size > 0) { event.preventDefault(); return; }
     const path = row.dataset.path;
@@ -1636,12 +1845,15 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     state.currentPath = state.currentPath.slice(0, Math.max(0, index));
     state.selected.clear();
     void (async () => {
-      await resolveCurrentDirectory();
-      await loadDirectorySurface();
       $('#search-input').value = '';
       queueSearch('');
       state.view = 'all';
       updateTabs();
+      if (state.nativeMode) await loadCurrentDirectoryPage({ reset: true, quiet: true });
+      else {
+        await resolveCurrentDirectory();
+        await loadDirectorySurface();
+      }
       render();
     })();
   }
@@ -1668,6 +1880,7 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
   }
 
   async function previewRecord(record) {
+    if (state.nativeMode) { toast('Native file preview is planned for a later phase.'); return; }
     if (!state.permissionGranted) {
       toast('Reconnect the folder before opening files. Your saved catalogue is still available.');
       return;
@@ -1719,6 +1932,7 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
   async function downloadRecord(record) {
+    if (state.nativeMode) { toast('Native file transfer is planned for a later phase.'); return; }
     try {
       if (!state.permissionGranted) {
         toast('Reconnect the folder before downloading files.');
@@ -2113,6 +2327,7 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
   }
 
   async function writeDroppedFiles(files) {
+    if (state.nativeMode) { toast('Adding files to native Windows folders will be added in a later phase.'); return; }
     if (!state.current || !files.length) return;
     if (!state.permissionGranted) { toast('Reconnect the folder before adding files.'); return; }
     let saved = 0;
@@ -2131,12 +2346,12 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     const card = $('.browser-card');
     let dragDepth = 0;
     card.addEventListener('dragenter', (event) => {
-      if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+      if (state.nativeMode || !Array.from(event.dataTransfer?.types || []).includes('Files')) return;
       event.preventDefault(); dragDepth++;
       $('#drop-overlay').hidden = false;
     });
     card.addEventListener('dragover', (event) => {
-      if (Array.from(event.dataTransfer?.types || []).includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
+      if (!state.nativeMode && Array.from(event.dataTransfer?.types || []).includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
     });
     card.addEventListener('dragleave', (event) => {
       event.preventDefault(); dragDepth = Math.max(0, dragDepth - 1);
@@ -2209,7 +2424,9 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     $('#up-button').addEventListener('click', async () => {
       if (!state.currentPath.length) return;
       state.currentPath.pop(); state.selected.clear(); $('#search-input').value = ''; queueSearch('');
-      await resolveCurrentDirectory(); await loadDirectorySurface(); render();
+      if (state.nativeMode) await loadCurrentDirectoryPage({ reset: true, quiet: true });
+      else { await resolveCurrentDirectory(); await loadDirectorySurface(); }
+      render();
     });
     $('#refresh-button').addEventListener('click', refreshIndex);
     $('#layout-button').addEventListener('click', () => { state.grid = !state.grid; $('#layout-button').setAttribute('aria-label', state.grid ? 'Switch to list layout' : 'Switch to grid layout'); render(); });
@@ -2234,8 +2451,10 @@ import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection 
     bindEvents();
     updateTabs();
     await loadPreferences();
-    await restoreFolder();
-    if (!state.root) setConnected(false, 'Not connected');
+    const nativeAvailable = await initializeNativeProvider();
+    if (!state.nativeMode) await restoreFolder();
+    if (!state.root) setConnected(nativeAvailable, nativeAvailable ? 'Windows ready' : 'Not connected');
+    if (!state.nativeMode) setNativeModeUI(false);
   }
 
   init().catch((error) => { console.error(error); toast('PocketFiles could not start.'); });

@@ -258,3 +258,7 @@ kbd { min-width: 19px; padding: 2px 5px; border: 1px solid var(--line); border-r
 .file-list.grid-layout .file-sub { margin-top: 4px; }
 .file-list.grid-layout .row-actions { position: absolute; top: 6px; right: 6px; }
 .file-list.grid-layout .file-kind { display: none; }
+
+/* Hide actions unavailable in the current native provider mode. */
+.small-action[hidden], .scope-button[hidden], .view-tab[hidden] { display: none !important; }
+.search-box input:disabled { cursor: not-allowed; opacity: .68; }

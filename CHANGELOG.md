@@ -1,6 +1,22 @@
 # Changelog
 
-Notable user-facing changes are recorded here. This file summarizes the PocketFiles `0.4.2` project snapshot and the changes documented during its preparation. Earlier release dates and version-by-version details were not present in the supplied project materials, so they are not inferred here.
+Notable user-facing changes are recorded here. This file records the original `0.4.2` browser-mode baseline and the `0.5.0` Windows native integration work. Earlier release dates and version-by-version details were not present in the supplied project materials, so they are not inferred here.
+
+## 0.5.0 — Windows Native Integration, Phase 1
+
+### Native Windows foundation
+- Add `com.pocketfiles.native`, a C#/.NET 10 Native Messaging host with length-prefixed JSON frames, request correlation, structured errors, and a versioned handshake.
+- Add capability detection, a native Windows folder picker, approved-root registration and persistence under `%LOCALAPPDATA%\PocketFiles`.
+- Add root listing/removal operations and paged immediate-child directory enumeration with file type, size, and modification metadata.
+- Confine listing requests to registered roots, reject traversal segments, and block navigation through child reparse-point directories.
+- Add `native-bridge.js`, `file-provider.js`, and `providers/windows-provider.js` to separate native transport and filesystem access from the side-panel UI.
+- Prefer the Windows provider on Windows when its native host is installed; retain the existing browser File System Access path as fallback.
+- Connect the side panel to live Windows directory listings for navigation, breadcrumbs, Refresh, and scroll paging without building the IndexedDB file catalogue.
+- Disable search and file operations that are not implemented by Phase 1 while native mode is active.
+- Add Windows host build/install/uninstall scripts and setup/security documentation.
+
+### Tests
+- Add native protocol/provider contract tests; all existing browser-mode regression tests remain in place.
 
 ## Unreleased
 
@@ -64,6 +80,6 @@ Notable user-facing changes are recorded here. This file summarizes the PocketFi
 
 ## Notes
 
-- The extension manifest version is `0.4.2`.
+- The extension manifest version is `0.5.0`.
 - Native file Copy requires the optional Desktop Bridge to be installed and registered for the correct browser extension ID.
 - ZIP handling is classic ZIP; encrypted archives and ZIP64 archives are not supported by the included extractor.

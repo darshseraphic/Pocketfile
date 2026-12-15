@@ -1,24 +1,24 @@
 # Security
 
-PocketFiles is designed to process files locally in the browser and to access only folders that the user chooses.
+PocketFiles is designed to keep file access local and to limit native filesystem operations to folders that the user explicitly approves.
 
 ## Security model
 
-- **Folder access:** The browser's File System Access API asks the user to select a folder and grant access. PocketFiles uses the granted handle for browsing and file actions.
-- **Extension permissions:** `manifest.json` declares `storage`, `sidePanel`, and `nativeMessaging`. It does not declare website host permissions.
-- **Local data:** The selected folder handle and a metadata index are stored in IndexedDB on this device. Indexed records include discovered file and folder names, relative paths, entry types, and browser-managed file or directory handles. File size, modification time, and MIME type are fetched only for visible file rows and cached locally. The index does not store file contents. Choosing **Entire folder** explicitly traverses nested directory names and handles; it still does not read file contents. Theme, favorites, and recent items are stored using extension-local storage. File processing is performed locally. If the browser requires permission again after a restart, cached metadata remains on this device; file operations resume only after the user reconnects the folder and grants access.
-- **Desktop Bridge:** Native file Copy uses the optional helper in `native-host/`. The helper receives the selected file data through Chromium Native Messaging, creates temporary copies under the operating system's `PocketFilesClipboard` temp folder, and publishes those paths to the native file clipboard. It does not move or modify the originals and does not use the network.
-
-The bridge removes staging folders older than seven days during a later Copy operation. Uninstall the bridge when you no longer need native file Copy.
+- **Browser mode:** The browser's File System Access API asks the user to select a folder and grant access. The selected browser-managed handle and metadata catalogue are stored in IndexedDB on this device. The index contains discovered names, relative paths, entry types, and handles; it does not store file contents.
+- **Windows native mode (Phase 1):** The extension connects to `com.pocketfiles.native` through Chromium Native Messaging. The native host opens a Windows folder picker and registers only the folder the user selects. Approved root paths and generated root IDs are saved in `%LOCALAPPDATA%\PocketFiles\native-roots.json` for the current Windows user. PocketFiles stores the last active root ID in extension-local storage. Native directory listing is live and does not build or use the browser-mode IndexedDB file catalogue.
+- **Path confinement:** Native requests identify a registered root ID and a relative path. The host rejects absolute paths, traversal segments, and paths outside the approved root. It does not follow child symbolic links, junctions, or other reparse-point directories. Registered roots are not system-wide grants; they are local to the current Windows user.
+- **Protocol:** The host uses length-prefixed JSON messages over stdin/stdout, validates request IDs and method names, caps inbound messages at 1 MB, and returns structured errors. Standard output is reserved for protocol frames. The host exposes specific filesystem operations rather than an arbitrary shell or command-execution interface.
+- **Permissions:** The host runs as the current user and does not request administrator privileges. The Native Messaging manifest allows only the exact PocketFiles extension ID used during installation. The extension declares `storage`, `sidePanel`, and `nativeMessaging`; it does not declare website host permissions.
+- **Network:** The Phase 1 native host does not make network requests. Directory names and metadata are returned to the local extension only when the user browses an approved root.
 
 ## Use PocketFiles safely
 
-- Connect only folders you intend to browse or manage.
-- Grant folder access only after checking the selected location.
-- Keep your browser and operating system up to date.
+- Approve only folders you intend to browse.
+- Review the folder path in the Windows picker before confirming it.
+- Keep the browser and Windows up to date.
 - Treat downloaded files and ZIP archives from unknown sources as untrusted.
-- Review archive contents before extraction, especially when extracting into important folders.
-- Avoid sharing logs or screenshots that expose private paths or file contents.
+- Avoid sharing logs or screenshots that expose private paths or file names.
+- Uninstall the Native Messaging registration when you no longer need native integration.
 
 ## Report a vulnerability
 
@@ -32,4 +32,4 @@ Please do not publicly disclose an exploitable issue until the maintainer has ha
 
 ## Scope
 
-This policy describes the current project snapshot and is not a guarantee that PocketFiles is free of vulnerabilities. Review the source and release notes for the version you use.
+This policy describes the Phase 1 project implementation and is not a guarantee that PocketFiles is free of vulnerabilities. Review the source and release notes before use.

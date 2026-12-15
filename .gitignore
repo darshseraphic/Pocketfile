@@ -29,3 +29,9 @@ env/
 
 # Logs
 *.log
+
+# Windows Native Host build output and generated registration manifest
+/native-host/windows/bin/
+/native-host/windows/obj/
+/native-host/windows/publish/
+/native-host/windows/pocketfiles-native-host.json
