@@ -61,25 +61,35 @@ Native mode supports direct browsing, Windows Search, and Phase 3 native file op
 - **Preview and reading:** reads file data in bounded 480 KiB native-message chunks. The side panel previews images and PDFs up to 40 MB and common text formats up to 2 MB. Downloads are currently limited to 256 MB per operation to avoid unbounded extension memory use.
 - **Open:** use the Windows default application for the selected file.
 - **Reveal:** open File Explorer with the selected item highlighted, or open the selected directory.
-- **Copy:** copy selected file/folder paths to the Windows clipboard as `CF_HDROP`; paste in File Explorer with Ctrl+V. This is a clipboard copy operation, not a recursive duplicate-copy into another PocketFiles root.
+- **Copy/Paste:** Copy selected file/folder paths to the persistent Windows file clipboard as `CF_HDROP`; paste in File Explorer or file-aware Chrome applications with Ctrl+V. To paste files copied in File Explorer into PocketFiles, focus the file list and press Ctrl+V or use the Paste toolbar button. Clipboard paste copies into the current approved folder, never moves or overwrites, and rejects cut operations and reparse-point sources.
 - **ZIP creation:** create an archive directly in the current directory. Reparse-point items are skipped and output names are made unique.
 - **ZIP extraction:** extract into a new uniquely named subfolder beside the archive. The extractor rejects absolute/traversal paths, Unix symbolic links, Windows reparse-point entries, and reserved Windows device names; it caps archives at 20,000 entries and 1 GiB of expanded data, and does not overwrite existing items.
 
 All Phase 3 native operations require paths relative to the active approved root. Child symbolic links, junctions, and other reparse points are not followed. Browser mode continues to use its existing browser-managed file operations and fallback search implementation.
 
-## 5. Use browser folder mode (fallback)
+## 5. Native file management (Phase 4)
+
+When Windows native mode is active, select one or more items to expose the native file-management toolbar. **Open** launches a selected file using its Windows file association; **Properties** reads current metadata from Windows; **Rename** changes a single item's name; **Move** moves selected items to a destination path relative to the approved root; **Move to Recycle Bin** sends selected items to the Windows Recycle Bin; **Reveal** shows an item in File Explorer; and the existing Copy, ZIP, and Extract actions continue to use native Windows operations.
+
+Use the **New folder** button beside Refresh to create a folder in the current directory. The Move dialog accepts a destination path relative to the selected root (for example, `Documents/Archive`); leave it empty to move to the root. Existing destinations are not overwritten. Selecting a folder and one of its descendants together is rejected for move/delete operations.
+
+You can also drop up to 100 files onto the current directory. Files are uploaded to Windows in 320 KiB chunks, with a per-file limit of 256 MiB. A temporary file is assembled in the destination folder and moved into place only after the full upload is received. Name conflicts receive an available numbered filename.
+
+Delete is a Recycle Bin operation, not a permanent deletion. PocketFiles asks for confirmation before it sends selected items to Windows. If Windows refuses one item, the UI reports partial success and retains the metadata for failed items.
+
+## 6. Use browser folder mode (fallback)
 
 When the native host is not installed or cannot connect, **Connect folder** falls back to the browser's File System Access picker. Choose a folder and grant access when prompted. This mode stores a directory handle and discovered metadata in IndexedDB and retains the existing search, preview, ZIP, and other browser-supported workflows.
 
 The browser may request permission again after a restart. Select **Reconnect folder** to grant access to the previously saved browser folder. If its handle is no longer valid, select **Change folder**.
 
-## 6. Browse and search in browser mode
+## 7. Browse and search in browser mode
 
 The search-scope button cycles between **Discover** and **Entire folder**. Discover searches paths already present in the local index. Entire folder explicitly traverses nested directories before searching. Normal browsing discovers only the currently opened directory's immediate children.
 
 The browser-mode list loads the first 100 entries and fetches further pages as you scroll. Click a folder to open it or a file to preview it. Use checkboxes for multi-selection. Supported browser-mode actions include saving files and creating or extracting supported ZIP archives.
 
-## 7. Uninstall the Windows host
+## 8. Uninstall the Windows host
 
 Run this in PowerShell from `native-host/windows/`:
 
@@ -108,3 +118,12 @@ For security details, see [security.md](security.md). For host-specific setup no
 ## Folder picker fallback
 
 Use **Connect folder** or **Change folder** for the Windows-native picker. If the native host is unavailable or the Windows picker fails, PocketFiles exposes **Use browser picker** as a separate action. Click that button directly to open the browser folder dialog; do not trigger the browser picker through an automatic native-host fallback because Chromium requires a live user gesture.
+
+
+## Copy and paste in Windows native mode
+
+1. Select one or more files or folders in PocketFiles and choose **Copy** or press **Ctrl+C**.
+2. Switch to File Explorer and press **Ctrl+V** to paste them.
+3. To import files from Explorer, copy them there with **Ctrl+C**, return to PocketFiles, open the destination folder, and press **Ctrl+V** or click the toolbar **Paste** button.
+
+PocketFiles only imports clipboard paths that Windows exposes as a file list (`CF_HDROP`). It copies items into the currently open approved root and does not support pasting a Cut operation. A Chrome website must provide a file-aware paste/drop target to accept file clipboard data; a normal text field or address bar accepts text, not files.

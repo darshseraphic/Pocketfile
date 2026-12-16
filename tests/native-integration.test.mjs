@@ -7,7 +7,10 @@ import { NativeBridge } from '../native-bridge.js';
 const providerSource = await readFile(new URL('../providers/windows-provider.js', import.meta.url), 'utf8');
 const bridgeSource = await readFile(new URL('../native-bridge.js', import.meta.url), 'utf8');
 const operationsSource = await readFile(new URL('../native-host/windows/NativeOperations.cs', import.meta.url), 'utf8');
+const directoryListingSource = await readFile(new URL('../native-host/windows/DirectoryListingManager.cs', import.meta.url), 'utf8');
 const fileOperationsSource = await readFile(new URL('../native-host/windows/WindowsFileOperations.cs', import.meta.url), 'utf8');
+const clipboardSource = await readFile(new URL('../native-host/windows/NativeClipboard.cs', import.meta.url), 'utf8');
+const managementSource = await readFile(new URL('../native-host/windows/WindowsFileManagement.cs', import.meta.url), 'utf8');
 const pathResolverSource = await readFile(new URL('../native-host/windows/ApprovedPathResolver.cs', import.meta.url), 'utf8');
 const searchSource = await readFile(new URL('../native-host/windows/WindowsSearchClient.cs', import.meta.url), 'utf8');
 const searchManagerSource = await readFile(new URL('../native-host/windows/SearchRequestManager.cs', import.meta.url), 'utf8');
@@ -26,7 +29,7 @@ class MockBridge {
   async connect() {
     return {
       protocol: 'pocketfiles.native',
-      protocolVersion: 1,
+      protocolVersion: 2,
       platform: 'windows',
       capabilities: { listDirectory: true }
     };
@@ -53,8 +56,9 @@ class MockBridge {
           { name: 'Docs', kind: 'directory', path: 'Docs', size: null, modified: 10, isReparsePoint: false },
           { name: 'readme.txt', kind: 'file', path: 'readme.txt', size: 40, modified: 20, isReparsePoint: false }
         ],
-        totalCount: 260,
-        nextOffset: 102,
+        totalCount: 2,
+        totalCountKnown: false,
+        nextCursor: 'cursor-next',
         hasMore: true
       };
     }
@@ -64,7 +68,7 @@ class MockBridge {
 
 test('Native Messaging uses a correlated request protocol and validates the handshake', () => {
   assert.match(bridgeSource, /connectNative\(this\.hostName\)/);
-  assert.match(bridgeSource, /protocolVersion !== 1/);
+  assert.match(bridgeSource, /protocolVersion !== 2/);
   assert.match(bridgeSource, /this\.pending\.set\(id/);
   assert.match(bridgeSource, /port\.onMessage\.addListener/);
   assert.match(bridgeSource, /port\.onDisconnect\.addListener/);
@@ -75,20 +79,48 @@ test('Windows provider normalizes Windows separators and clamps paging to host l
   const bridge = new MockBridge();
   const provider = new WindowsProvider({ bridge });
   await provider.connect();
-  const page = await provider.listDirectory('root-1', 'Projects\\PocketFiles', { offset: 2, limit: 1000 });
+  const page = await provider.listDirectory('root-1', 'Projects\\PocketFiles', { cursor: 'cursor-prev', limit: 1000 });
 
   const listRequest = bridge.requests.find((request) => request.method === 'listDirectory');
   assert.ok(listRequest);
   assert.deepEqual(listRequest.params, {
     rootId: 'root-1',
     relativePath: 'Projects/PocketFiles',
-    offset: 2,
+    cursor: 'cursor-prev',
     limit: 250
   });
   assert.equal(page.records[0].kind, 'directory');
   assert.equal(page.records[1].size, 40);
-  assert.equal(page.nextCursor, '102');
+  assert.equal(page.nextCursor, 'cursor-next');
+  assert.equal(page.totalCountKnown, false);
   assert.equal(page.hasMore, true);
+});
+
+test('Windows directory listing uses an opaque streaming cursor and a longer bounded timeout', async () => {
+  const bridge = new MockBridge();
+  const provider = new WindowsProvider({ bridge });
+  await provider.connect();
+  const page = await provider.listDirectory('root-1', '', { limit: 100 });
+  const request = bridge.requests.find((item) => item.method === 'listDirectory');
+  assert.equal(request.params.cursor, undefined);
+  assert.equal(request.params.offset, undefined);
+  assert.equal(request.options.timeoutMs, 60_000);
+  assert.equal(page.nextCursor, 'cursor-next');
+  assert.equal(page.totalCountKnown, false);
+
+  await provider.closeDirectoryCursor('cursor-next');
+  assert.ok(bridge.requests.some((item) => item.method === 'closeDirectoryCursor' && item.params.cursor === 'cursor-next'));
+});
+
+test('native directory listing streams bounded pages instead of materializing and sorting the whole folder', () => {
+  assert.match(operationsSource, /DirectoryListingManager\.ListDirectory\(parameters\)/);
+  assert.match(operationsSource, /closeDirectoryCursor/);
+  assert.match(directoryListingSource, /Directory\.EnumerateFileSystemEntries\(directoryPath\)\.GetEnumerator\(\)/);
+  assert.match(directoryListingSource, /MaxRawEntriesPerPage/);
+  assert.match(directoryListingSource, /PendingItem/);
+  assert.doesNotMatch(directoryListingSource, /entries\.Sort\(/);
+  assert.match(sidepanelSource, /cursor: state\.directoryPageCursor/);
+  assert.match(sidepanelSource, /closeDirectoryCursor\(previousCursor\)/);
 });
 
 test('Windows provider rejects malformed registered roots instead of trusting their data', async () => {
@@ -109,18 +141,18 @@ test('Native host frames messages, bounds payloads, and dispatches the Phase 1 o
 });
 
 test('native directory traversal is root-bounded and refuses linked subdirectories', () => {
-  assert.match(operationsSource, /Path\.EndsInDirectorySeparator\(normalizedRoot\)/);
-  assert.match(operationsSource, /Path\.IsPathRooted\(relativePath\)/);
-  assert.match(operationsSource, /segment is "\." or "\.\."/);
-  assert.match(operationsSource, /IsWithinRoot\(root\.Path, current\)/);
-  assert.match(operationsSource, /FileAttributes\.ReparsePoint/);
-  assert.match(operationsSource, /linked_directory_blocked/);
+  assert.match(directoryListingSource, /ApprovedPathResolver\.ResolveDirectory\(root, normalizedPath\)/);
+  assert.match(directoryListingSource, /directory_cursor_mismatch/);
+  assert.match(directoryListingSource, /directory_cursor_expired/);
+  assert.match(directoryListingSource, /FileAttributes\.ReparsePoint/);
+  assert.match(directoryListingSource, /MaxRawEntriesPerPage = 5_000/);
+  assert.match(directoryListingSource, /MaxActiveSessions = 32/);
 });
 
 test('Windows browsing uses the native directory provider rather than the IndexedDB browser index', () => {
   assert.match(sidepanelSource, /if \(state\.nativeMode && state\.nativeRoot\)/);
   assert.match(sidepanelSource, /fileProviders\.windows\.listDirectory/);
-  assert.match(sidepanelSource, /Windows filesystem · live directory listing/);
+  assert.match(sidepanelSource, /Windows filesystem/);
   assert.match(sidepanelSource, /if \(state\.nativeMode\) \{\s*await loadCurrentDirectoryPage\(\{ reset: true, quiet: true \}\)/);
 });
 
@@ -209,7 +241,7 @@ test('NativeBridge correlates responses and closes pending requests on disconnec
       queueMicrotask(() => messageListeners.forEach((listener) => listener({
         id: message.id,
         ok: true,
-        result: { protocol: 'pocketfiles.native', protocolVersion: 1, platform: 'windows', capabilities: {} }
+        result: { protocol: 'pocketfiles.native', protocolVersion: 2, platform: 'windows', capabilities: {} }
       })));
     },
     disconnect() {
@@ -244,7 +276,7 @@ test('NativeBridge aborts a Windows search and sends cancelSearch over the same 
         queueMicrotask(() => messageListeners.forEach((listener) => listener({
           id: message.id,
           ok: true,
-          result: { protocol: 'pocketfiles.native', protocolVersion: 1, platform: 'windows', capabilities: {} }
+          result: { protocol: 'pocketfiles.native', protocolVersion: 2, platform: 'windows', capabilities: {} }
         })));
       } else if (message.method === 'cancelSearch') {
         queueMicrotask(() => messageListeners.forEach((listener) => listener({
@@ -362,13 +394,22 @@ test('Windows provider enforces a caller-supplied native read size limit', async
 });
 
 test('native host dispatches Phase 3 operations and advertises the supported capabilities', () => {
-  for (const method of ['getMetadata', 'openFile', 'revealInExplorer', 'copyToClipboard', 'readFileChunk', 'createZip', 'extractZip']) {
+  for (const method of ['getMetadata', 'openFile', 'revealInExplorer', 'copyToClipboard', 'pasteFromClipboard', 'readFileChunk', 'createZip', 'extractZip']) {
     assert.ok(operationsSource.includes(`"${method}"`), `missing native operation ${method}`);
   }
-  for (const capability of ['fileMetadata = true', 'openFile = true', 'revealInExplorer = true', 'nativeClipboardCopy = true', 'chunkedFileRead = true', 'zipCreation = true', 'zipExtraction = true']) {
+  for (const capability of ['fileMetadata = true', 'openFile = true', 'revealInExplorer = true', 'nativeClipboardCopy = true', 'nativeClipboardPaste = true', 'chunkedFileRead = true', 'zipCreation = true', 'zipExtraction = true']) {
     assert.ok(operationsSource.includes(capability), `missing capability ${capability}`);
   }
-  assert.match(fileOperationsSource, /Clipboard\.SetFileDropList/);
+  assert.match(fileOperationsSource, /NativeClipboard\.SetFileDropList/);
+  assert.match(clipboardSource, /CfHdrop = 15/);
+  assert.match(clipboardSource, /Preferred DropEffect/);
+  assert.match(clipboardSource, /SetClipboardData\(CfHdrop, dropMemory\)/);
+  assert.match(clipboardSource, /ClipboardOwner = CreateClipboardOwner\(\)/);
+  assert.match(clipboardSource, /SequenceEqual\(normalized, StringComparer\.OrdinalIgnoreCase\)/);
+  assert.match(fileOperationsSource, /overlapping_clipboard_selection/);
+  assert.match(clipboardSource, /GlobalAlloc/);
+  assert.match(clipboardSource, /DragQueryFileW/);
+  assert.match(managementSource, /NativeClipboard\.ReadFileDropList/);
   assert.match(fileOperationsSource, /ProcessStartInfo.*UseShellExecute/s);
   assert.match(fileOperationsSource, /MaxReadChunkBytes = 480 \* 1024/);
   assert.match(fileOperationsSource, /ZipArchiveMode\.Create/);
@@ -388,6 +429,7 @@ test('native side panel routes preview, open, download, clipboard and ZIP operat
   assert.match(sidepanelSource, /fileProviders\.windows\.openFile\(state\.rootId, active\.record\.path\)/);
   assert.match(sidepanelSource, /fileProviders\.windows\.revealInExplorer\(state\.rootId, path\)/);
   assert.match(sidepanelSource, /fileProviders\.windows\.copyToClipboard\(state\.rootId/);
+  assert.match(sidepanelSource, /fileProviders\.windows\.pasteFromClipboard\(state\.rootId/);
   assert.match(sidepanelSource, /fileProviders\.windows\.createZip\(state\.rootId/);
   assert.match(sidepanelSource, /fileProviders\.windows\.extractZip\(state\.rootId/);
   assert.match(sidepanelSource, /if \(state\.nativeMode\) \{\s*try \{\s*const metadata = await fileProviders\.windows\.getMetadata/);
@@ -448,4 +490,42 @@ test('folder picker error diagnostics preserve DOMException name and native erro
   assert.match(sidepanelSource, /error\?\.name/);
   assert.match(sidepanelSource, /error\?\.code/);
   assert.match(sidepanelSource, /error\?\.stack/);
+});
+
+
+test('native provider routes constrained executable launches to the Windows host', async () => {
+  const bridge = new MockBridge();
+  const provider = new WindowsProvider({ bridge });
+  await provider.connect();
+  await provider.runExecutable('root-1', 'tools/setup.exe');
+
+  const request = bridge.requests.find((entry) => entry.method === 'runExecutable');
+  assert.ok(request);
+  assert.deepEqual(request.params, { rootId: 'root-1', relativePath: 'tools/setup.exe' });
+  assert.equal(request.options.timeoutMs, 30_000);
+});
+
+test('native executable launch is allowlisted, root-confined, and uses the Windows Shell open verb', () => {
+  assert.match(operationsSource, /"runExecutable" => WindowsFileOperations\.RunExecutable\(parameters\)/);
+  assert.match(operationsSource, /runExecutable = true/);
+  assert.match(operationsSource, /runnableExecutableExtensions/);
+  const start = fileOperationsSource.indexOf('public static object RunExecutable(');
+  const end = fileOperationsSource.indexOf('public static object RevealInExplorer(', start);
+  assert.ok(start >= 0 && end > start);
+  const method = fileOperationsSource.slice(start, end);
+  assert.match(method, /ApprovedPathResolver\.ResolveFile\(root, relativePath\)/);
+  assert.match(method, /RunnableExtensions\.Contains\(extension\)/);
+  assert.match(method, /UseShellExecute = true/);
+  assert.match(method, /Verb = "open"/);
+  assert.doesNotMatch(method, /runas|Arguments\s*=/i);
+  assert.match(method, /launch_failed/);
+});
+
+test('side panel exposes a confirmed Run action only for supported native executable types', () => {
+  assert.match(sidepanelSource, /RUNNABLE_EXECUTABLE_EXTENSIONS = new Set\(\['exe', 'com', 'scr', 'bat', 'cmd'\]\)/);
+  assert.match(sidepanelSource, /run-executable-button/);
+  assert.match(sidepanelSource, /confirmAndRunExecutable/);
+  assert.match(sidepanelSource, /Only run programs or command scripts you trust/);
+  assert.match(sidepanelSource, /fileProviders\.windows\.runExecutable\(state\.rootId, path\)/);
+  assert.match(sidepanelHtml, /id="run-executable-button"/);
 });

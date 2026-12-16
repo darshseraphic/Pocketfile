@@ -72,8 +72,10 @@ test('selection toolbar collapses smoothly when selection clears', () => {
   assert.match(sidepanelSource, /selectionToolbar\.classList\.toggle\('is-visible', selectionActive\)/);
   assert.match(sidepanelSource, /selectionToolbar\.inert = !selectionActive/);
   assert.match(cssSource, /\.selection-toolbar\s*\{[^}]*max-height:\s*0[^}]*opacity:\s*0/s);
-  assert.match(cssSource, /\.selection-toolbar\.is-visible\s*\{[^}]*max-height:\s*46px[^}]*opacity:\s*1/s);
+  assert.match(cssSource, /\.selection-toolbar\.is-visible\s*\{[^}]*min-height:\s*62px[^}]*max-height:\s*76px[^}]*opacity:\s*1/s);
   assert.match(cssSource, /transition:\s*max-height 240ms ease/);
+  assert.match(cssSource, /flex-direction:\s*column/);
+  assert.match(cssSource, /\.selection-actions[^}]*overflow-x:\s*auto/s);
 });
 
 test('row clicks select or deselect while selection is active and otherwise open or preview', () => {

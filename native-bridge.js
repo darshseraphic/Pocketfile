@@ -48,7 +48,7 @@ export class NativeBridge {
 
       try {
         const info = await this.request('handshake', {}, { timeoutMs: 10_000 });
-        if (info?.protocol !== 'pocketfiles.native' || info?.protocolVersion !== 1 || info?.platform !== 'windows') {
+        if (info?.protocol !== 'pocketfiles.native' || info?.protocolVersion !== 2 || info?.platform !== 'windows') {
           throw new NativeBridgeError('The installed native host uses an unsupported protocol.', 'protocol_mismatch');
         }
         this.protocolInfo = info;

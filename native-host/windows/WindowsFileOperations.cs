@@ -1,4 +1,3 @@
-using System.Collections.Specialized;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json;
@@ -13,6 +12,10 @@ internal static class WindowsFileOperations
     private const int MaxZipEntries = 100_000;
     private const int MaxExtractEntries = 20_000;
     private const long MaxExtractBytes = 1024L * 1024 * 1024;
+    private static readonly HashSet<string> RunnableExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".com", ".scr", ".bat", ".cmd"
+    };
 
     public static object GetMetadata(JsonElement parameters)
     {
@@ -54,6 +57,55 @@ internal static class WindowsFileOperations
         return new { opened = true, path = relativePath.Replace('\\', '/').Trim('/') };
     }
 
+    /// <summary>
+    /// Launches a user-selected executable or command script through the Windows
+    /// shell's normal Open verb. This is deliberately not a command runner:
+    /// callers cannot provide arguments, a working directory, or an elevation verb.
+    /// </summary>
+    public static object RunExecutable(JsonElement parameters)
+    {
+        RootEntry root = RootManager.Get(GetString(parameters, "rootId"));
+        string relativePath = GetString(parameters, "relativePath");
+        string fullPath = ApprovedPathResolver.ResolveFile(root, relativePath);
+        string extension = Path.GetExtension(fullPath);
+
+        if (!RunnableExtensions.Contains(extension))
+        {
+            throw new NativeHostException(
+                "unsupported_executable_type",
+                "PocketFiles can run .exe, .com, .scr, .bat, and .cmd files. This file type is not enabled for direct execution.");
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = fullPath,
+                WorkingDirectory = Path.GetDirectoryName(fullPath) ?? root.Path,
+                UseShellExecute = true,
+                Verb = "open",
+                WindowStyle = ProcessWindowStyle.Normal
+            });
+        }
+        catch (System.ComponentModel.Win32Exception exception)
+        {
+            throw new NativeHostException("launch_failed", $"Windows could not launch this file: {exception.Message}");
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new NativeHostException("launch_failed", $"Windows could not start this file: {exception.Message}");
+        }
+
+        return new
+        {
+            started = true,
+            path = relativePath.Replace('\\', '/').Trim('/'),
+            extension = extension.ToLowerInvariant(),
+            launchMethod = "windows-shell-open",
+            requestedElevation = false
+        };
+    }
+
     public static object RevealInExplorer(JsonElement parameters)
     {
         RootEntry root = RootManager.Get(GetString(parameters, "rootId"));
@@ -81,32 +133,24 @@ internal static class WindowsFileOperations
         if (relativePaths.Length == 0)
             throw new NativeHostException("empty_selection", "Select at least one file or folder to copy.");
 
-        var files = new StringCollection();
-        foreach (string relativePath in relativePaths.Distinct(StringComparer.OrdinalIgnoreCase))
+        string[] fullPaths = relativePaths
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(relativePath => ApprovedPathResolver.ResolveAny(root, relativePath))
+            .ToArray();
+
+        for (int left = 0; left < fullPaths.Length; left++)
         {
-            string fullPath = ApprovedPathResolver.ResolveAny(root, relativePath);
-            files.Add(fullPath);
+            for (int right = left + 1; right < fullPaths.Length; right++)
+            {
+                if (ApprovedPathResolver.IsWithinRoot(fullPaths[left], fullPaths[right]) ||
+                    ApprovedPathResolver.IsWithinRoot(fullPaths[right], fullPaths[left]))
+                    throw new NativeHostException("overlapping_clipboard_selection", "The selection contains a folder and one of its children. Copy the parent folder or its children, not both.");
+            }
         }
 
-        // Clipboard may be temporarily held by another process. Retry briefly while
-        // preserving the STA thread required by Windows Forms clipboard APIs.
-        Exception? lastError = null;
-        for (int attempt = 0; attempt < 5; attempt++)
-        {
-            try
-            {
-                Clipboard.SetFileDropList(files);
-                return new { copied = true, itemCount = files.Count, clipboardFormat = "CF_HDROP" };
-            }
-            catch (System.Runtime.InteropServices.ExternalException ex)
-            {
-                lastError = ex;
-                Thread.Sleep(100);
-            }
-        }
-        throw new NativeHostException("clipboard_unavailable", lastError is null
-            ? "Windows clipboard is unavailable."
-            : "Another application is temporarily using the Windows clipboard. Try again.");
+        // Publish persistent CF_HDROP data plus Shell's preferred copy effect.
+        // This is readable by File Explorer and Chromium's Windows clipboard path.
+        return NativeClipboard.SetFileDropList(fullPaths);
     }
 
     public static object ReadFileChunk(JsonElement parameters)

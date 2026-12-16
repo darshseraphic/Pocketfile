@@ -53,25 +53,36 @@ export class WindowsProvider {
     return this.bridge.request('removeRoot', { rootId });
   }
 
-  async listDirectory(rootId, relativePath = '', { offset = 0, limit = 100 } = {}) {
+  async listDirectory(rootId, relativePath = '', { cursor = null, limit = 100 } = {}) {
     this.#assertConnected();
     const safeLimit = Math.max(1, Math.min(MAX_PAGE_SIZE, Math.floor(Number(limit) || 100)));
-    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    const safeCursor = typeof cursor === 'string' && cursor ? cursor : null;
     const result = await this.bridge.request('listDirectory', {
       rootId,
       relativePath: normalizeRelativePath(relativePath),
-      offset: safeOffset,
+      ...(safeCursor ? { cursor: safeCursor } : {}),
       limit: safeLimit
-    });
+    }, { timeoutMs: 60_000 });
 
     return {
       rootId: result.rootId,
       relativePath: normalizeRelativePath(result.relativePath),
       records: (result.entries || []).map((entry) => normalizeEntry(entry)),
       totalCount: Number(result.totalCount) || 0,
-      nextCursor: result.nextOffset == null ? null : String(result.nextOffset),
+      totalCountKnown: Boolean(result.totalCountKnown),
+      nextCursor: result.nextCursor == null ? null : String(result.nextCursor),
       hasMore: Boolean(result.hasMore)
     };
+  }
+
+  async closeDirectoryCursor(cursor) {
+    if (!this.connected || typeof cursor !== 'string' || !cursor) return false;
+    try {
+      const result = await this.bridge.request('closeDirectoryCursor', { cursor }, { timeoutMs: 5_000 });
+      return Boolean(result.closed);
+    } catch {
+      return false;
+    }
   }
 
 
@@ -92,6 +103,14 @@ export class WindowsProvider {
     }, { timeoutMs: 30_000 });
   }
 
+  async runExecutable(rootId, relativePath) {
+    this.#assertConnected();
+    return this.bridge.request('runExecutable', {
+      rootId,
+      relativePath: requireRelativePath(relativePath)
+    }, { timeoutMs: 30_000 });
+  }
+
   async revealInExplorer(rootId, relativePath) {
     this.#assertConnected();
     return this.bridge.request('revealInExplorer', {
@@ -105,6 +124,18 @@ export class WindowsProvider {
     const safePaths = normalizePathList(paths, 500);
     if (!safePaths.length) throw new NativeBridgeError('Select at least one item to copy.', 'empty_selection');
     return this.bridge.request('copyToClipboard', { rootId, paths: safePaths }, { timeoutMs: 60_000 });
+  }
+
+  async pasteFromClipboard(rootId, destinationRelativePath = '') {
+    this.#assertConnected();
+    const destination = normalizeRelativePath(destinationRelativePath);
+    if (destination.split('/').some((part) => part === '..' || part.includes(':') || part.includes('\0'))) {
+      throw new NativeBridgeError('Choose a safe destination inside the connected folder.', 'invalid_relative_path');
+    }
+    return this.bridge.request('pasteFromClipboard', {
+      rootId,
+      destinationRelativePath: destination
+    }, { timeoutMs: 10 * 60_000 });
   }
 
   async readFile(rootId, relativePath, {
@@ -179,6 +210,90 @@ export class WindowsProvider {
       destinationRelativePath: normalizeRelativePath(destinationRelativePath)
     }, { timeoutMs: 10 * 60 * 1000 });
     return result;
+  }
+
+  async createFolder(rootId, parentRelativePath = '', name) {
+    this.#assertConnected();
+    const safeName = validateLeafName(name);
+    return this.bridge.request('createFolder', {
+      rootId,
+      parentRelativePath: normalizeRelativePath(parentRelativePath),
+      name: safeName
+    }, { timeoutMs: 30_000 });
+  }
+
+  async renameItem(rootId, relativePath, newName) {
+    this.#assertConnected();
+    return this.bridge.request('renameItem', {
+      rootId,
+      relativePath: requireRelativePath(relativePath),
+      newName: validateLeafName(newName)
+    }, { timeoutMs: 30_000 });
+  }
+
+  async moveItems(rootId, paths, destinationRelativePath = '') {
+    this.#assertConnected();
+    const safePaths = normalizePathList(paths, 500);
+    if (!safePaths.length) throw new NativeBridgeError('Select at least one item to move.', 'empty_selection');
+    return this.bridge.request('moveItems', {
+      rootId,
+      paths: safePaths,
+      destinationRelativePath: normalizeRelativePath(destinationRelativePath)
+    }, { timeoutMs: 2 * 60 * 1000 });
+  }
+
+  async deleteItems(rootId, paths) {
+    this.#assertConnected();
+    const safePaths = normalizePathList(paths, 500);
+    if (!safePaths.length) throw new NativeBridgeError('Select at least one item to delete.', 'empty_selection');
+    return this.bridge.request('deleteItems', {
+      rootId,
+      paths: safePaths
+    }, { timeoutMs: 2 * 60 * 1000 });
+  }
+
+  async uploadFile(rootId, destinationRelativePath, file, { signal, onProgress } = {}) {
+    this.#assertConnected();
+    if (!file || typeof file.name !== 'string' || typeof file.slice !== 'function' || !Number.isFinite(file.size)) {
+      throw new NativeBridgeError('A browser File object is required for upload.', 'invalid_file');
+    }
+    if (file.size > 256 * 1024 * 1024) {
+      throw new NativeBridgeError('Files larger than 256 MB cannot be added through drag and drop.', 'upload_too_large');
+    }
+
+    const started = await this.bridge.request('beginFileWrite', {
+      rootId,
+      destinationRelativePath: normalizeRelativePath(destinationRelativePath),
+      name: validateLeafName(file.name),
+      size: file.size
+    }, { timeoutMs: 30_000, signal });
+    const writeId = String(started.writeId || '');
+    if (!writeId) throw new NativeBridgeError('The native host did not start the file transfer.', 'invalid_response');
+
+    try {
+      const chunkSize = Math.min(320 * 1024, Number(started.maximumChunkBytes) || 320 * 1024);
+      let offset = 0;
+      while (offset < file.size) {
+        if (signal?.aborted) throw new NativeBridgeError('The file upload was cancelled.', 'aborted');
+        const bytes = new Uint8Array(await file.slice(offset, offset + chunkSize).arrayBuffer());
+        let binary = '';
+        for (let index = 0; index < bytes.length; index++) binary += String.fromCharCode(bytes[index]);
+        const result = await this.bridge.request('appendFileWriteChunk', {
+          writeId,
+          offset,
+          data: btoa(binary)
+        }, { timeoutMs: 60_000, signal });
+        offset = Number(result.receivedBytes);
+        if (!Number.isFinite(offset) || offset <= 0 || offset > file.size || Number(result.totalBytes) !== file.size) {
+          throw new NativeBridgeError('The native host returned an invalid upload acknowledgement.', 'invalid_response');
+        }
+        onProgress?.({ loaded: offset, total: file.size, name: file.name });
+      }
+      return await this.bridge.request('finishFileWrite', { writeId }, { timeoutMs: 60_000, signal });
+    } catch (error) {
+      void this.bridge.request('cancelFileWrite', { writeId }, { timeoutMs: 10_000 }).catch(() => {});
+      throw error;
+    }
   }
 
   async search(query, {
@@ -288,6 +403,19 @@ function requireRelativePath(value) {
     throw new NativeBridgeError('A safe path relative to the approved folder is required.', 'invalid_relative_path');
   }
   return normalized;
+}
+
+function validateLeafName(value) {
+  const name = String(value ?? '');
+  if (!name || name !== name.trim() || name === '.' || name === '..' || /[\\/:*?"<>|\0]/.test(name) || /[. ]$/.test(name)) {
+    throw new NativeBridgeError('Enter a valid Windows file or folder name.', 'invalid_name');
+  }
+  if (name.length > 240) throw new NativeBridgeError('Names must be 240 characters or fewer.', 'invalid_name');
+  const stem = name.split('.')[0].toUpperCase();
+  if (['CON', 'PRN', 'AUX', 'NUL'].includes(stem) || /^(COM|LPT)[1-9¹²³]$/.test(stem)) {
+    throw new NativeBridgeError('That name is reserved by Windows.', 'invalid_name');
+  }
+  return name;
 }
 
 function normalizePathList(paths, maximum) {

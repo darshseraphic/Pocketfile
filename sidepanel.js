@@ -96,6 +96,8 @@ import { fileProviders } from './file-provider.js';
   const basename = (path) => path.split('/').filter(Boolean).pop() || path;
   const parentPath = (path) => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
   const extOf = (name) => name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  const RUNNABLE_EXECUTABLE_EXTENSIONS = new Set(['exe', 'com', 'scr', 'bat', 'cmd']);
+  const isRunnableExecutablePath = (path) => RUNNABLE_EXECUTABLE_EXTENSIONS.has(extOf(basename(path)));
   const formatSize = (bytes) => {
     if (bytes == null) return 'Folder';
     if (bytes < 1024) return `${bytes} B`;
@@ -230,9 +232,11 @@ import { fileProviders } from './file-provider.js';
     for (const button of document.querySelectorAll('.view-tab')) {
       button.hidden = active && button.dataset.view !== 'all';
     }
-    // Phase 3 routes these actions through the Windows native host in native mode.
+    // Native-only management actions are available only while the Windows provider is active.
+    $('#new-folder-button').hidden = !active;
+    $('#paste-files-button').hidden = !active;
     $('#reveal-button').hidden = !active || state.selected.size !== 1;
-    $('#copy-files-button').title = active ? 'Copy selected items to the Windows clipboard' : 'Copy selected files';
+    $('#copy-files-button').title = active ? 'Copy selected items to the Windows file clipboard (Ctrl+C)' : 'Copy selected files';
     if (active) {
       state.view = 'all';
       state.searchQuery = '';
@@ -1076,8 +1080,10 @@ import { fileProviders } from './file-provider.js';
       const requestId = reset ? ++state.directoryPageRequestId : state.directoryPageRequestId;
       const rootId = state.rootId;
       if (reset) {
+        const previousCursor = state.directoryPageCursor;
         state.directoryPageCursor = null;
         state.directoryHasMore = false;
+        if (previousCursor) void fileProviders.windows.closeDirectoryCursor(previousCursor);
         replaceResidentRecords([], path);
       }
       if (!reset && state.directoryPageLoading && state.directoryPagePath === path) {
@@ -1086,10 +1092,9 @@ import { fileProviders } from './file-provider.js';
       state.directoryPageLoading = true;
       state.directoryPagePath = path;
       try {
-        const offset = Number(state.directoryPageCursor) || 0;
         const page = await fileProviders.windows.listDirectory(rootId, path, {
           limit: state.directoryPageSize,
-          offset
+          cursor: state.directoryPageCursor
         });
         if (requestId !== state.directoryPageRequestId || rootId !== state.rootId || !state.nativeMode || state.currentPath.join('/') !== path) return page;
         const records = page.records.map((record) => ({ ...record, native: true, rootId }));
@@ -1101,7 +1106,9 @@ import { fileProviders } from './file-provider.js';
         state.directoryPageCursor = page.nextCursor;
         state.directoryHasMore = page.hasMore;
         if (!quiet) render();
-        setFooter(`${page.totalCount.toLocaleString()} items · Windows filesystem`);
+        setFooter(page.totalCountKnown
+          ? `${page.totalCount.toLocaleString()} items · Windows filesystem`
+          : `${state.records.length.toLocaleString()} loaded · Windows filesystem`);
         return { records, hasMore: page.hasMore, nextCursor: page.nextCursor };
       } catch (error) {
         console.warn('PocketFiles could not list this Windows folder:', error);
@@ -1917,8 +1924,20 @@ import { fileProviders } from './file-provider.js';
     selectVisible.setAttribute('aria-label', queryActive || state.view !== 'all'
       ? `Select all ${visibleSelection.total} loaded items`
       : 'Select all files and folders in this directory');
-    $('#extract-button').hidden = !(state.selected.size === 1 && extOf(basename([...state.selected][0])) === 'zip');
-    $('#reveal-button').hidden = !(state.nativeMode && state.selected.size === 1);
+    const selectedPaths = [...state.selected];
+    const selectedRecord = selectedPaths.length === 1 ? state.recordMap.get(selectedPaths[0]) : null;
+    const nativeSingle = state.nativeMode && selectedPaths.length === 1;
+    $('#extract-button').hidden = !(selectedPaths.length === 1 && extOf(basename(selectedPaths[0])) === 'zip');
+    $('#reveal-button').hidden = !nativeSingle;
+    const runCapabilityAvailable = fileProviders.windows.capabilities?.runExecutable === true;
+    const runnableSelection = nativeSingle && runCapabilityAvailable && selectedRecord?.kind === 'file' && isRunnableExecutablePath(selectedPaths[0]);
+    $('#run-executable-button').hidden = !runnableSelection;
+    $('#open-native-button').hidden = !(nativeSingle && selectedRecord?.kind === 'file' && !runnableSelection);
+    $('#properties-button').hidden = !nativeSingle;
+    $('#rename-button').hidden = !nativeSingle;
+    $('#move-button').hidden = !(state.nativeMode && selectedPaths.length > 0);
+    $('#delete-button').hidden = !(state.nativeMode && selectedPaths.length > 0);
+    $('#new-folder-button').hidden = !state.nativeMode;
     list.classList.toggle('grid-layout', state.grid);
     if (!records.length) {
       let title = 'No files here';
@@ -2183,7 +2202,9 @@ import { fileProviders } from './file-provider.js';
     $('#preview-name').textContent = displayName;
     $('#preview-meta').textContent = `${formatSize(displaySize)} · Modified ${formatDate(displayModified)}`;
     $('#preview-type').textContent = (extOf(displayName) || 'FILE').toUpperCase().slice(0, 8);
+    const previewIsRunnable = state.nativeMode && fileProviders.windows.capabilities?.runExecutable === true && isRunnableExecutablePath(record.path);
     $('#preview-open-native').hidden = !state.nativeMode;
+    $('#preview-open-native').textContent = previewIsRunnable ? 'Run in Windows' : 'Open in Windows';
     const content = $('#preview-content');
     content.innerHTML = '';
     if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
@@ -2479,8 +2500,9 @@ import { fileProviders } from './file-provider.js';
       setFooter('Copying to Windows clipboard');
       try {
         const result = await fileProviders.windows.copyToClipboard(state.rootId, [...state.selected]);
-        toast(`Copied ${result.itemCount} ${result.itemCount === 1 ? 'item' : 'items'}. Paste in File Explorer with Ctrl+V.`);
-        setFooter('Windows clipboard ready');
+        if (!result?.verified) throw new Error('Windows did not verify the file list on the clipboard. Try copying again.');
+        toast(`Copied ${result.itemCount} ${result.itemCount === 1 ? 'item' : 'items'}. Paste in File Explorer, or use Ctrl+V / Paste in PocketFiles.`);
+        setFooter(`Windows file clipboard ready · ${result.clipboardFormats?.join(', ') || 'CF_HDROP'}`);
       } catch (error) {
         console.warn('PocketFiles could not copy native files:', error);
         toast(error?.message || 'Could not copy the selected items.');
@@ -2698,9 +2720,47 @@ import { fileProviders } from './file-provider.js';
     }
   }
 
+  async function confirmAndRunExecutable(path) {
+    if (!state.nativeMode || fileProviders.windows.capabilities?.runExecutable !== true || !isRunnableExecutablePath(path)) return false;
+    const name = basename(path);
+    const extension = extOf(name).toUpperCase();
+    const confirmation = await showActionDialog({
+      title: 'Run this file?',
+      message: `Windows will launch “${name}” (${extension}) using the current Windows account.\n\nOnly run programs or command scripts you trust. PocketFiles does not request administrator privileges; Windows may still display its own UAC prompt if the program requires elevation.`,
+      confirmLabel: 'Run file',
+      input: false,
+      danger: false
+    });
+    if (confirmation !== true) return false;
+
+    try {
+      await fileProviders.windows.runExecutable(state.rootId, path);
+      toast(`Started ${name} in Windows.`);
+      setFooter('Launched with Windows');
+      return true;
+    } catch (error) {
+      console.warn('PocketFiles could not run the selected file:', error);
+      toast(error?.message || 'Windows could not run this file.');
+      setFooter('Run failed');
+      return false;
+    }
+  }
+
+  async function runSelectedExecutable() {
+    if (!state.nativeMode || state.selected.size !== 1) return;
+    const path = [...state.selected][0];
+    const record = state.recordMap.get(path);
+    if (record?.kind !== 'file' || !isRunnableExecutablePath(path)) return;
+    await confirmAndRunExecutable(path);
+  }
+
   async function openActiveNativeFile() {
     const active = state.activePreview;
     if (!state.nativeMode || !active?.record) return;
+    if (isRunnableExecutablePath(active.record.path)) {
+      await confirmAndRunExecutable(active.record.path);
+      return;
+    }
     try {
       await fileProviders.windows.openFile(state.rootId, active.record.path);
       toast(`Opened ${active.metadata?.name || active.record.name} in Windows.`);
@@ -2710,8 +2770,302 @@ import { fileProviders } from './file-provider.js';
     }
   }
 
+  function showActionDialog({ title, message, label = '', value = '', placeholder = '', confirmLabel = 'Continue', input = true, required = true, danger = false }) {
+    const dialog = $('#action-dialog');
+    const form = $('#action-dialog-form');
+    const inputWrap = $('#action-dialog-input-wrap');
+    const inputElement = $('#action-dialog-input');
+    const confirmButton = $('#action-dialog-confirm');
+    $('#action-dialog-title').textContent = title;
+    $('#action-dialog-message').textContent = message;
+    $('#action-dialog-label').textContent = label;
+    $('#action-dialog-subtitle').textContent = state.nativeRoot?.path || 'Windows filesystem operation';
+    inputWrap.hidden = !input;
+    inputElement.value = value;
+    inputElement.placeholder = placeholder;
+    inputElement.required = Boolean(required);
+    confirmButton.textContent = confirmLabel;
+    confirmButton.classList.toggle('button-danger', danger);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        form.removeEventListener('submit', onSubmit);
+        $('#action-dialog-cancel').removeEventListener('click', onCancelClick);
+        $('#action-dialog-close').removeEventListener('click', onCancelClick);
+        dialog.removeEventListener('cancel', onCancel);
+        dialog.close();
+        resolve(result);
+      };
+      const onSubmit = (event) => {
+        event.preventDefault();
+        finish(input ? inputElement.value : true);
+      };
+      const onCancelClick = () => finish(null);
+      const onCancel = (event) => { event.preventDefault(); finish(null); };
+      form.addEventListener('submit', onSubmit);
+      $('#action-dialog-cancel').addEventListener('click', onCancelClick);
+      $('#action-dialog-close').addEventListener('click', onCancelClick);
+      dialog.addEventListener('cancel', onCancel);
+      dialog.showModal();
+      (input ? inputElement : confirmButton).focus();
+      if (input) inputElement.select();
+    });
+  }
+
+  function formatPropertyDate(value) {
+    return value ? new Date(value).toLocaleString() : '—';
+  }
+
+  async function showSelectedProperties() {
+    if (!state.nativeMode || state.selected.size !== 1) return;
+    const path = [...state.selected][0];
+    try {
+      setFooter('Reading Windows properties');
+      const metadata = await fileProviders.windows.getMetadata(state.rootId, path);
+      const fullPath = `${state.nativeRoot.path.replace(/[\\/]$/, '')}\\${path.replace(/\//g, '\\')}`;
+      const rows = [
+        ['Name', metadata.name],
+        ['Type', metadata.kind === 'directory' ? 'Folder' : (metadata.extension || 'File').toUpperCase()],
+        ['Location', fullPath],
+        ['Size', metadata.kind === 'directory' ? '—' : formatSize(metadata.size)],
+        ['Modified', formatPropertyDate(metadata.modified)],
+        ['Created', formatPropertyDate(metadata.created)],
+        ['Last accessed', formatPropertyDate(metadata.accessed)],
+        ['Content type', metadata.contentType || '—'],
+        ['Hidden', metadata.isHidden ? 'Yes' : 'No'],
+        ['Read-only', metadata.isReadOnly ? 'Yes' : 'No'],
+        ['Linked item', metadata.isReparsePoint ? 'Yes' : 'No']
+      ];
+      $('#properties-title').textContent = metadata.name;
+      $('#properties-subtitle').textContent = 'Windows file metadata';
+      $('#properties-content').innerHTML = `<dl class="properties-grid">${rows.map(([label, value]) => `<dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value ?? '—')}</dd>`).join('')}</dl>`;
+      $('#properties-dialog').showModal();
+      setFooter('Windows metadata loaded');
+    } catch (error) {
+      console.warn('PocketFiles could not read Windows properties:', error);
+      toast(error?.message || 'Could not read this item’s properties.');
+      setFooter('Properties unavailable');
+    }
+  }
+
+  async function openSelectedInWindows() {
+    if (!state.nativeMode || state.selected.size !== 1) return;
+    const path = [...state.selected][0];
+    try {
+      const result = await fileProviders.windows.openFile(state.rootId, path);
+      toast(`Opened ${basename(path)} in Windows.`);
+      setFooter('Opened with Windows');
+    } catch (error) {
+      console.warn('PocketFiles could not open the selected item:', error);
+      toast(error?.message || 'Windows could not open this item.');
+      setFooter('Open failed');
+    }
+  }
+
+  async function refreshNativeDirectoryAfterMutation() {
+    $('#search-input').value = '';
+    queueSearch('');
+    state.view = 'all';
+    state.selected.clear();
+    updateTabs();
+    await loadCurrentDirectoryPage({ reset: true, quiet: true });
+    render();
+  }
+
+  async function updateStoredPaths(mappings = [], removedPaths = []) {
+    const mapPath = (path) => {
+      for (const mapping of mappings) {
+        if (path === mapping.oldPath) return mapping.path;
+        if (path.startsWith(`${mapping.oldPath}/`)) return `${mapping.path}${path.slice(mapping.oldPath.length)}`;
+      }
+      return path;
+    };
+    const isRemoved = (path) => removedPaths.some((removed) => path === removed || path.startsWith(`${removed}/`));
+    const currentRelative = state.currentPath.join('/');
+    const remappedCurrent = mapPath(currentRelative);
+    if (remappedCurrent !== currentRelative) {
+      state.currentPath = remappedCurrent.split('/').filter(Boolean);
+    } else {
+      const removedAncestor = removedPaths
+        .filter((removed) => currentRelative === removed || currentRelative.startsWith(`${removed}/`))
+        .sort((left, right) => right.length - left.length)[0];
+      if (removedAncestor) state.currentPath = parentPath(removedAncestor).split('/').filter(Boolean);
+    }
+    const oldFavorites = [...state.favorites];
+    state.favorites = new Set(oldFavorites.filter((path) => !isRemoved(path)).map(mapPath));
+    const oldRecents = state.recents;
+    state.recents = oldRecents.filter((item) => !isRemoved(item.path)).map((item) => ({ ...item, path: mapPath(item.path) }));
+    if (oldFavorites.length !== state.favorites.size || oldFavorites.some((path) => !state.favorites.has(path))) await persistFavorites();
+    if (JSON.stringify(oldRecents) !== JSON.stringify(state.recents)) await persistRecents();
+  }
+
+  async function createNativeFolder() {
+    if (!state.nativeMode || !state.rootId) return;
+    const name = await showActionDialog({
+      title: 'Create folder',
+      message: `Create a new folder inside ${state.currentPath.join('/') || state.nativeRoot.name}.`,
+      label: 'Folder name',
+      placeholder: 'New folder',
+      confirmLabel: 'Create'
+    });
+    if (name == null) return;
+    try {
+      const result = await fileProviders.windows.createFolder(state.rootId, state.currentPath.join('/'), String(name).trim());
+      await refreshNativeDirectoryAfterMutation();
+      toast(`Created folder ${result.name}.`);
+      setFooter('Folder created · Windows filesystem');
+    } catch (error) {
+      console.warn('PocketFiles could not create a Windows folder:', error);
+      toast(error?.message || 'Could not create the folder.');
+      setFooter('Create folder failed');
+    }
+  }
+
+  async function renameSelectedNative() {
+    if (!state.nativeMode || state.selected.size !== 1) return;
+    const oldPath = [...state.selected][0];
+    const record = state.recordMap.get(oldPath);
+    if (!record) return;
+    const newName = await showActionDialog({
+      title: 'Rename item',
+      message: 'Enter a new name. The item will stay in its current folder.',
+      label: 'New name',
+      value: record.name,
+      confirmLabel: 'Rename'
+    });
+    if (newName == null) return;
+    try {
+      const result = await fileProviders.windows.renameItem(state.rootId, oldPath, String(newName).trim());
+      if (result.renamed && result.path) await updateStoredPaths([{ oldPath: result.oldPath || oldPath, path: result.path }]);
+      await refreshNativeDirectoryAfterMutation();
+      toast(result.renamed ? `Renamed to ${result.name}.` : 'The item already has that name.');
+      setFooter('Rename complete · Windows filesystem');
+    } catch (error) {
+      console.warn('PocketFiles could not rename this Windows item:', error);
+      toast(error?.message || 'Could not rename this item.');
+      setFooter('Rename failed');
+    }
+  }
+
+  async function moveSelectedNative() {
+    if (!state.nativeMode || !state.selected.size) return;
+    const paths = [...state.selected];
+    const destination = await showActionDialog({
+      title: 'Move selected items',
+      message: `Enter a destination folder relative to ${state.nativeRoot.name}. Leave it empty to move to the approved root folder. Existing items will never be overwritten.`,
+      label: 'Destination folder path',
+      value: state.currentPath.join('/'),
+      placeholder: 'e.g. Documents/Archive',
+      confirmLabel: 'Move',
+      required: false
+    });
+    if (destination == null) return;
+    try {
+      setFooter(`Moving ${paths.length} ${paths.length === 1 ? 'item' : 'items'} in Windows`);
+      const result = await fileProviders.windows.moveItems(state.rootId, paths, String(destination).trim());
+      if (result.items?.length) await updateStoredPaths(result.items);
+      await refreshNativeDirectoryAfterMutation();
+      const moved = Number(result.movedCount) || 0;
+      const unchanged = Number(result.unchangedCount) || 0;
+      toast(`Moved ${moved} ${moved === 1 ? 'item' : 'items'}${unchanged ? ` · ${unchanged} already in that folder` : ''}.`);
+      setFooter('Move complete · Windows filesystem');
+    } catch (error) {
+      console.warn('PocketFiles could not move Windows items:', error);
+      toast(error?.message || 'Could not move the selected items.');
+      setFooter('Move failed');
+    }
+  }
+
+  async function deleteSelectedNative() {
+    if (!state.nativeMode || !state.selected.size) return;
+    const paths = [...state.selected];
+    const names = paths.slice(0, 4).map((path) => basename(path));
+    const extra = paths.length > names.length ? `\n…and ${paths.length - names.length} more.` : '';
+    const confirmed = await showActionDialog({
+      title: 'Move to Recycle Bin?',
+      message: `Windows will move ${paths.length} selected ${paths.length === 1 ? 'item' : 'items'} to the Recycle Bin.\n\n${names.join('\n')}${extra}\n\nYou can restore them from the Recycle Bin.`,
+      confirmLabel: 'Move to Recycle Bin',
+      input: false,
+      danger: true
+    });
+    if (!confirmed) return;
+    try {
+      setFooter(`Moving ${paths.length} ${paths.length === 1 ? 'item' : 'items'} to Recycle Bin`);
+      const result = await fileProviders.windows.deleteItems(state.rootId, paths);
+      const failedPaths = new Set((result.failures || []).map((failure) => failure.path));
+      const deletedPaths = paths.filter((path) => !failedPaths.has(path));
+      await updateStoredPaths([], deletedPaths);
+      await refreshNativeDirectoryAfterMutation();
+      if (result.failedCount) {
+        toast(`Moved ${result.deletedCount} item(s) to Recycle Bin. ${result.failedCount} could not be deleted.`, 6000);
+      } else {
+        toast(`Moved ${result.deletedCount} ${result.deletedCount === 1 ? 'item' : 'items'} to Recycle Bin.`);
+      }
+      setFooter('Delete complete · Windows Recycle Bin');
+    } catch (error) {
+      console.warn('PocketFiles could not delete Windows items:', error);
+      toast(error?.message || 'Could not move the selected items to Recycle Bin.');
+      setFooter('Delete failed');
+    }
+  }
+
+  async function pasteClipboardIntoCurrentFolder() {
+    if (!state.nativeMode || !state.rootId) return;
+    const button = $('#paste-files-button');
+    if (button) {
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+    }
+    setFooter('Pasting files from the Windows clipboard');
+    try {
+      const result = await fileProviders.windows.pasteFromClipboard(state.rootId, state.currentPath.join('/'));
+      await refreshNativeDirectoryAfterMutation();
+      const count = Number(result.itemCount) || 0;
+      toast(`Pasted ${count} ${count === 1 ? 'item' : 'items'} into this folder.`);
+      setFooter('Paste complete · Windows filesystem');
+    } catch (error) {
+      console.warn('PocketFiles could not paste Windows clipboard items:', error);
+      toast(error?.message || 'Could not paste files from the Windows clipboard.', 6500);
+      setFooter('Paste failed');
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+      }
+    }
+  }
+
   async function writeDroppedFiles(files) {
-    if (state.nativeMode) { toast('Adding files to native Windows folders will be added in a later phase.'); return; }
+    if (state.nativeMode) {
+      if (!state.rootId || !files.length) return;
+      if (files.length > 100) { toast('Drop no more than 100 files at once.'); return; }
+      let added = 0;
+      setFooter(`Adding ${files.length} ${files.length === 1 ? 'file' : 'files'} to Windows`);
+      try {
+        for (let index = 0; index < files.length; index++) {
+          const file = files[index];
+          setFooter(`Adding ${index + 1}/${files.length}: ${file.name}`);
+          await fileProviders.windows.uploadFile(state.rootId, state.currentPath.join('/'), file, {
+            onProgress: ({ loaded, total }) => setFooter(`Adding ${index + 1}/${files.length}: ${formatSize(loaded)} / ${formatSize(total)}`)
+          });
+          added++;
+        }
+        await loadCurrentDirectoryPage({ reset: true, quiet: true });
+        render();
+        toast(`Added ${added} ${added === 1 ? 'file' : 'files'} to this Windows folder.`);
+        setFooter('Files added · Windows filesystem');
+      } catch (error) {
+        console.warn('PocketFiles could not add dropped files to Windows:', error);
+        toast(`${error?.message || 'Could not add dropped files.'} Added ${added} of ${files.length}.`, 6000);
+        await loadCurrentDirectoryPage({ reset: true, quiet: true }).catch(() => {});
+        render();
+        setFooter('File transfer incomplete');
+      }
+      return;
+    }
     if (!state.current || !files.length) return;
     if (!state.permissionGranted) { toast('Reconnect the folder before adding files.'); return; }
     let saved = 0;
@@ -2730,12 +3084,12 @@ import { fileProviders } from './file-provider.js';
     const card = $('.browser-card');
     let dragDepth = 0;
     card.addEventListener('dragenter', (event) => {
-      if (state.nativeMode || !Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+      if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
       event.preventDefault(); dragDepth++;
       $('#drop-overlay').hidden = false;
     });
     card.addEventListener('dragover', (event) => {
-      if (!state.nativeMode && Array.from(event.dataTransfer?.types || []).includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
+      if (Array.from(event.dataTransfer?.types || []).includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
     });
     card.addEventListener('dragleave', (event) => {
       event.preventDefault(); dragDepth = Math.max(0, dragDepth - 1);
@@ -2837,6 +3191,14 @@ import { fileProviders } from './file-provider.js';
     $('#extract-button').addEventListener('click', extractSelection);
     $('#download-button').addEventListener('click', saveSelected);
     $('#reveal-button').addEventListener('click', revealSelectedInExplorer);
+    $('#open-native-button').addEventListener('click', openSelectedInWindows);
+    $('#run-executable-button').addEventListener('click', runSelectedExecutable);
+    $('#properties-button').addEventListener('click', showSelectedProperties);
+    $('#rename-button').addEventListener('click', renameSelectedNative);
+    $('#move-button').addEventListener('click', moveSelectedNative);
+    $('#delete-button').addEventListener('click', deleteSelectedNative);
+    $('#new-folder-button').addEventListener('click', createNativeFolder);
+    $('#paste-files-button').addEventListener('click', pasteClipboardIntoCurrentFolder);
     $('#select-visible-checkbox').addEventListener('change', handleSelectVisibleChange);
     $('#clear-selection').addEventListener('click', () => { state.selected.clear(); render(); });
     $('#close-preview').addEventListener('click', () => $('#preview-dialog').close());
@@ -2848,7 +3210,23 @@ import { fileProviders } from './file-provider.js';
       else void downloadRecord(state.activePreview.record);
     });
     $('#preview-open-native').addEventListener('click', openActiveNativeFile);
+    $('#close-properties').addEventListener('click', () => $('#properties-dialog').close());
+    $('#properties-done').addEventListener('click', () => $('#properties-dialog').close());
     document.addEventListener('keydown', (event) => {
+      const key = String(event.key || '').toLowerCase();
+      const target = event.target;
+      const isEditable = Boolean(target?.isContentEditable || target?.closest?.('input, textarea, select, [contenteditable="true"]'));
+      const dialogOpen = $('#preview-dialog').open || $('#properties-dialog').open || $('#action-dialog').open;
+      if ((event.ctrlKey || event.metaKey) && key === 'c' && state.nativeMode && state.selected.size > 0 && !isEditable && !dialogOpen) {
+        event.preventDefault();
+        void copySelectionToClipboard();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && key === 'v' && state.nativeMode && !isEditable && !dialogOpen) {
+        event.preventDefault();
+        void pasteClipboardIntoCurrentFolder();
+        return;
+      }
       if (event.key === '/' && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) && !$('#preview-dialog').open) { event.preventDefault(); $('#search-input').focus(); }
       if (event.key === 'Escape' && !$('#preview-dialog').open && $('#search-input').value) { $('#search-input').value = ''; queueSearch(''); render(); }
     });

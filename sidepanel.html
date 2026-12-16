@@ -15,7 +15,7 @@
           <svg viewBox="0 0 24 24" fill="none"><path d="M4.5 6.5A2.5 2.5 0 0 1 7 4h4l2 2h4A2.5 2.5 0 0 1 19.5 8.5v8A2.5 2.5 0 0 1 17 19H7a2.5 2.5 0 0 1-2.5-2.5v-10Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M4.8 9h14.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </div>
         <span class="brand-name">PocketFiles</span>
-        <span class="version-pill">0.7.5</span>
+        <span class="version-pill">0.8.5</span>
       </div>
       <div class="top-actions">
         <span id="connection-indicator" class="connection-indicator" title="Folder connection status"><i></i><span>Not connected</span></span>
@@ -77,6 +77,12 @@
             <div id="breadcrumbs" class="breadcrumbs"><span class="crumb-muted">No folder selected</span></div>
           </div>
           <div class="browser-tools">
+            <button id="paste-files-button" class="icon-button" type="button" aria-label="Paste files from Windows clipboard" title="Paste files from Windows clipboard (Ctrl+V)" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5h8a2 2 0 0 1 2 2v12h-12v-12a2 2 0 0 1 2-2Z"/><path d="M9 5.5V4a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 4v1.5M12 10v6m-3-3 3 3 3-3"/></svg>
+            </button>
+            <button id="new-folder-button" class="icon-button" type="button" aria-label="Create new folder" title="Create new folder" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h4l2 2h5.5A2.5 2.5 0 0 1 20 9v8A2.5 2.5 0 0 1 17.5 19.5h-11A2.5 2.5 0 0 1 4 17V7Z"/><path d="M12 10v6m-3-3h6"/></svg>
+            </button>
             <button id="refresh-button" class="icon-button" type="button" aria-label="Refresh folder" title="Refresh folder" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9a7 7 0 0 1 11.8-2L20 12M4 12l2.6 5a7 7 0 0 0 11.8-2"/></svg>
             </button>
@@ -92,6 +98,24 @@
             <span id="selection-count">0 selected</span>
           </label>
           <div class="selection-actions">
+            <button id="run-executable-button" class="small-action" type="button" aria-label="Run selected executable or command script" title="Run in Windows" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10-6.5-10-6.5Z"/></svg>
+            </button>
+            <button id="open-native-button" class="small-action" type="button" aria-label="Open selected item in Windows" title="Open in Windows" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5h6v6m0-6-9 9"/><path d="M18 13v4.5A2.5 2.5 0 0 1 15.5 20h-9A2.5 2.5 0 0 1 4 17.5v-9A2.5 2.5 0 0 1 6.5 6H11"/></svg>
+            </button>
+            <button id="properties-button" class="small-action" type="button" aria-label="Show selected item properties" title="Properties" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>
+            </button>
+            <button id="rename-button" class="small-action" type="button" aria-label="Rename selected item" title="Rename" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16.5-.8 4.3 4.3-.8L19 8.5 15.5 5 4 16.5Z"/><path d="m13.5 7 3.5 3.5"/></svg>
+            </button>
+            <button id="move-button" class="small-action" type="button" aria-label="Move selected items" title="Move to folder" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M12 11v6m-3-3h6"/></svg>
+            </button>
+            <button id="delete-button" class="small-action danger-action" type="button" aria-label="Move selected items to the Recycle Bin" title="Move to Recycle Bin" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16m-13 0 .8 13h8.4L17 7M9 7V4h6v3m-5 4v5m4-5v5"/></svg>
+            </button>
             <button id="compress-button" class="small-action" type="button" aria-label="Create ZIP from selected files and folders">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8l4 4v12H4V4h4Z"/><path d="M8 4v5h8V4M10 13h4m-4 3h4"/></svg>
             </button>
@@ -147,6 +171,29 @@
     </div>
     <div id="preview-content" class="preview-content"></div>
     <div class="dialog-footer"><button id="preview-open-native" class="button button-secondary" type="button" hidden>Open in Windows</button><button id="preview-download" class="button button-secondary" type="button">Download file</button><button id="preview-close-bottom" class="button button-primary" type="button">Done</button></div>
+  </dialog>
+
+  <dialog id="properties-dialog" class="preview-dialog">
+    <div class="dialog-header">
+      <div class="dialog-title-wrap"><span class="file-type-badge">INFO</span><div><h2 id="properties-title">Properties</h2><p id="properties-subtitle">Windows file metadata</p></div></div>
+      <button id="close-properties" class="icon-button" type="button" aria-label="Close properties"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div id="properties-content" class="properties-content"></div>
+    <div class="dialog-footer"><button id="properties-done" class="button button-primary" type="button">Done</button></div>
+  </dialog>
+
+  <dialog id="action-dialog" class="preview-dialog action-dialog">
+    <form id="action-dialog-form" method="dialog">
+      <div class="dialog-header">
+        <div class="dialog-title-wrap"><span class="file-type-badge">POCKETFILES</span><div><h2 id="action-dialog-title">Action</h2><p id="action-dialog-subtitle">Windows filesystem operation</p></div></div>
+        <button id="action-dialog-close" class="icon-button" type="button" aria-label="Close dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="action-dialog-body">
+        <p id="action-dialog-message"></p>
+        <label id="action-dialog-input-wrap" class="action-dialog-field" hidden><span id="action-dialog-label"></span><input id="action-dialog-input" type="text" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <div class="dialog-footer"><button id="action-dialog-cancel" class="button button-secondary" type="button">Cancel</button><button id="action-dialog-confirm" class="button button-primary" type="submit">Continue</button></div>
+    </form>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

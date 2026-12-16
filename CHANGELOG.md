@@ -1,5 +1,102 @@
 # Changelog
 
+## 0.8.5
+
+### Added
+- Add a dedicated **Run in Windows** action for selected `.exe`, `.com`, `.scr`, `.bat`, and `.cmd` files in native mode.
+- Add an explicit confirmation step before launching a program or command script.
+- Route launches through the Windows Shell `open` verb using the approved, root-confined file path and the file's containing directory as its working directory.
+- Show **Run in Windows** in the file preview for supported executable and command-script types.
+- Advertise the constrained `runExecutable` capability through the native host handshake.
+
+### Security
+- Restrict direct execution to an explicit extension allowlist; PowerShell scripts, installers, shortcuts, and other file types are not enabled by this action.
+- Do not accept command-line arguments or arbitrary executable paths from the extension.
+- Do not request elevation or use the `runas` shell verb; Windows may still present its own UAC prompt if the target program requires it.
+- Continue resolving launch paths beneath user-approved roots and rejecting reparse-point traversal.
+
+### Tests
+- Add provider, native dispatch, execution policy, and UI confirmation regression checks.
+
+## 0.8.4
+- Replace the opaque WinForms file-drop clipboard call with explicit Win32 `CF_HDROP` publication backed by movable global memory.
+- Add the Shell `Preferred DropEffect` copy hint and the single-file `FileNameW` compatibility format.
+- Keep a valid clipboard owner window alive for the native-host lifetime and verify that the published file paths round-trip exactly.
+- Verify the file-drop list after publishing it to the Windows clipboard and report the formats that were accepted.
+- Add native-mode Ctrl+C for selected items as well as Ctrl+V for pasting OS clipboard files into the current folder.
+- Reject overlapping parent-folder/child-file selections before publishing clipboard data.
+- Add native `Ctrl+V`/Paste support to copy files and folders from the Windows clipboard into the currently open approved folder.
+- Restrict clipboard paste sources to paths that are present in the Windows file clipboard; the extension cannot submit arbitrary external source paths.
+- Reject cut/move clipboard operations, unsupported device paths, reparse points, nested selections, and paste-into-self cases.
+- Add clipboard paste limits of 100 top-level items, 100,000 filesystem entries, and 10 GiB, with rollback of partial copies on failure.
+- Add a native Paste toolbar action and preserve normal text paste inside editable controls.
+
+
+## [0.8.3] - 2026-12-16
+
+### Fixed
+- Prevent native host publish failures when Chrome or Edge still has an older `PocketFiles.NativeHost.exe` process running.
+- Publish each native host build into a unique, side-by-side release directory instead of overwriting the executable in `publish/`.
+- Update the registered Native Messaging manifest only after the new executable has built successfully, leaving the previous installation intact on build failure.
+- Retain the newest releases and any release with a running native host process; skip cleanup when process paths cannot be inspected.
+
+### Improved
+- Make repeated `Start.bat` installations safe while the PocketFiles extension or side panel is still open.
+- Keep the existing Chrome/Edge extension ID, native host name, and approved-root data unchanged.
+
+### Tests
+- Add installer regression tests for versioned publishing, manifest update ordering, active-process protection, and Start.bat invocation.
+
+## [0.8.2] - 2026-12-16
+
+### Fixed
+- Fix Windows native host compilation errors in `WindowsFileManagement.cs` by adding the class-local `TryDeleteFile` best-effort cleanup helper used by upload-session setup and cancellation. The similarly named helper in `WindowsFileOperations` is private to that class and is not accessible here.
+- Keep upload staging cleanup best-effort so a cleanup failure does not replace the original upload error or cancellation result.
+- Update extension, package, side-panel, and native-host version metadata to 0.8.2.
+
+### Tests
+- Add a regression check that `WindowsFileManagement` declares its own `TryDeleteFile` helper.
+
+## 0.8.1 - 2026-12-16
+
+### Native protocol
+- Bump the native messaging protocol to version 2 because directory paging now uses opaque streaming cursors instead of numeric offsets. Older native hosts are rejected during the handshake until rebuilt with `Start.bat`.
+
+### Fixed
+- Fix native directory listing timeouts on large Windows folders by replacing full-directory materialization and sorting with lazy, cursor-based enumeration.
+- Return bounded directory pages without waiting for every item in the folder to be enumerated.
+- Add expiring native directory cursors and a bounded active-session cache.
+- Add cursor cleanup when users refresh or navigate away from a native directory.
+- Increase the directory-list request timeout to accommodate slow or removable Windows storage.
+- Report the number of loaded items until the stream reaches the end and an exact total is known.
+
+### Security and resource limits
+- Resolve every browsed directory through the registered-root path resolver.
+- Preserve reparse-point visibility without following linked directories.
+- Limit a single page to 5,000 raw filesystem entries examined and each directory to 100,000 visible entries.
+- Limit active directory cursor sessions to 32 and expire idle sessions after five minutes.
+
+## [0.8.0] - 2026-12-16
+
+### Added
+- Add a Windows-native folder creation action to the directory toolbar.
+- Add selected-item actions for Open in Windows, Properties, Rename, Move, and Move to Recycle Bin.
+- Add a live Windows properties dialog for item type, location, size, timestamps, content type, hidden status, read-only status, and reparse-point status.
+- Add native create-folder, rename, move, and delete-to-Recycle-Bin operations under registered roots.
+- Add bounded chunked native file upload for drag-and-drop into the current Windows directory (320 KiB chunks, 256 MiB per file, up to 100 files per drop).
+- Add upload staging, cancellation cleanup, automatic non-overwriting filename selection, and hide temporary upload files from directory listings.
+- Correct the Windows path-separator normalization used in the upload completion response.
+
+### Improved
+- Connect existing Phase 3 metadata, open, reveal, clipboard, read, ZIP creation, and ZIP extraction operations to clear native UI actions.
+- Remap Favorites and Recents when items are renamed or moved, and remove references for successfully deleted items.
+- Confirm destructive actions in PocketFiles and send deletions to the Windows Recycle Bin rather than permanently deleting items.
+- Prevent overwrites for rename/move and reject overlapping selections or moving a folder into itself.
+- Update the native host handshake and extension metadata to version 0.8.0.
+
+### Tests
+- Add native workflow tests for provider requests, chunked upload, UI wiring, capability flags, and mutation safety contracts.
+
 ## [0.7.5] - 2026-12-16
 
 ### Fixed

@@ -1,4 +1,4 @@
-# PocketFiles Windows Native Host (Phases 1–3)
+# PocketFiles Windows Native Host (Phases 1–4)
 
 The Windows native host connects PocketFiles to the local Windows filesystem and Windows Search index. It is a separate native component; loading the extension alone does not install it.
 
@@ -40,7 +40,7 @@ Use `-Browser Edge` when PocketFiles is installed in Edge.
 - Versioned protocol handshake and capability detection.
 - Native Windows folder picker.
 - Persistent, per-user approved-root registration, listing, and removal.
-- Live immediate-child directory listing with paging, name, type, file size, modified time, and reparse-point metadata.
+- Live immediate-child directory listing with lazy cursor-based paging, name, type, file size, modified time, and reparse-point metadata. The host keeps a bounded in-memory enumerator per active cursor instead of materializing and sorting the full directory before sending page one. Cursors expire after 15 minutes of inactivity; at most 32 sessions are retained.
 - Root-relative path validation. Traversal outside an approved root is rejected; child symbolic links, junctions, and other reparse-point directories are not followed.
 
 Native browsing does not create or consult PocketFiles' IndexedDB file catalogue. It asks Windows for the current directory's entries as the user navigates.
@@ -61,10 +61,15 @@ Windows Search only returns results represented in its index. For filename-like 
 
 - `getMetadata` returns current file/folder metadata directly from Windows, including size, timestamps, extension, hidden/read-only flags, and a MIME hint.
 - `openFile` opens a validated file or directory with its Windows shell association; `revealInExplorer` opens File Explorer at a validated directory or highlights a validated file.
-- `copyToClipboard` places selected approved-root file/folder paths on the Windows clipboard as `CF_HDROP`, allowing paste into File Explorer. It does not make a second copy by itself.
+- `runExecutable` launches only `.exe`, `.com`, `.scr`, `.bat`, or `.cmd` files from an approved root through the Windows Shell `open` verb. The PocketFiles UI asks for confirmation first. The request carries no arguments, custom command text, or elevation verb; Windows may independently display UAC if the target requires it. PowerShell scripts, MSI installers, shortcuts, and other types are not included in this explicit Run action.
+- `copyToClipboard` publishes Win32 `CF_HDROP` file-list data in movable global memory plus the Shell `Preferred DropEffect` copy hint; a single file also gets the `FileNameW` compatibility format. A hidden clipboard-owner window is retained for the native-host lifetime, and the host reads back the published list and verifies every path before reporting success. This is the standard Windows file-drop clipboard representation consumed by File Explorer and by file-aware Chromium paste targets.
+- `pasteFromClipboard` reads only the current Windows `CF_HDROP` clipboard and copies those files/folders into the current approved destination. The extension cannot pass arbitrary external source paths. Paste is copy-only (cut/move clipboard data is rejected), never overwrites, rejects reparse points/device paths and overlapping folder selections, blocks paste-into-self, and rolls back partial output on failure. Limits: 100 top-level items, 100,000 filesystem entries, and 10 GiB total copied file data. In native mode the side panel supports Ctrl+C for the current selection and Ctrl+V (or the Paste toolbar button) to import files copied from File Explorer.
 - `readFileChunk` reads files in at most 480 KiB chunks, keeping base64 response messages safely below Chromium's 1 MB Native Messaging limit.
 - `createZip` creates an archive in a selected destination directory, preserves root-relative paths, chooses a unique output name, and skips reparse points.
 - `extractZip` creates a new unique subfolder, rejects path traversal/absolute paths, Unix symbolic links, Windows reparse-point entries, and reserved Windows device names; never overwrites existing files; and limits extraction to 20,000 entries and 1 GiB of expanded data.
+- `createFolder` creates a child directory under the active approved root; `renameItem` renames one validated child item without overwriting; and `moveItems` moves up to 500 validated items to another directory under that root. Multi-item moves reject overlapping selections, prevent moving a folder into itself, and attempt rollback if a later item fails.
+- `deleteItems` sends selected files/folders to the Windows Recycle Bin after PocketFiles confirms the operation. It returns per-item failures instead of silently treating partial deletion as total success.
+- `beginFileWrite`, `appendFileWriteChunk`, `finishFileWrite`, and `cancelFileWrite` implement chunked file uploads for drag-and-drop. Chunks are capped at 320 KiB, each file is capped at 256 MiB, and the destination is selected from within the approved root. A temporary file is renamed into place only after all declared bytes arrive; name collisions receive a numbered name.
 
 The extension currently previews supported images and PDFs up to 40 MB, common text formats up to 2 MB, and downloads files up to 256 MB. These UI read limits avoid unbounded memory usage; `readFileChunk` itself remains a bounded low-level operation. The native host accepts only root-relative item paths that resolve inside the active registered root. Operations do not follow child symbolic links, junctions, or other reparse points.
 
@@ -102,3 +107,8 @@ Use `-Browser Edge` for Edge. This removes the Native Messaging registration but
 - **A linked directory will not open:** native browsing deliberately blocks traversal through child symbolic links, junctions, and other reparse-point directories.
 
 The native host communicates over Chromium Native Messaging and does not make network requests at runtime. Package restore during installation may access NuGet to download the build dependency.
+
+
+### Reinstalling while Chrome is open
+
+The installer publishes every build into `publish\releases\<unique-build-id>` and then updates the Native Messaging manifest to point at the new executable. This avoids trying to overwrite an executable that Chrome may still have running. Older release folders are retained while their host process is active; the installer removes only stale inactive releases it can safely inspect. You can run `Start.bat` again without manually terminating a running PocketFiles native host.
