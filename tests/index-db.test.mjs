@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 
 const source = await readFile(new URL('../index-db.js', import.meta.url), 'utf8');
 
-test('IndexedDB v4 adds an indexed root-parent-sort key for directory paging', () => {
-  assert.match(source, /const DATABASE_VERSION = 4/);
+test('IndexedDB v5 retains the v4 indexed root-parent-sort key for directory paging', () => {
+  assert.match(source, /const DATABASE_VERSION = 5/);
   assert.match(source, /by-root-parent-sort/);
   assert.match(source, /\['rootId', 'parentPath', 'sortKey', 'path'\]/);
   assert.match(source, /value\.parentPath = parentPathOf\(value\.path\)/);
@@ -37,4 +37,19 @@ test('subtree cleanup uses a primary-key range instead of materializing the cata
   assert.match(block, /IDBKeyRange\.bound\(lower, upper\)/);
   assert.match(block, /store\.openCursor\(/);
   assert.doesNotMatch(block, /getAll\(/);
+});
+
+
+test('IndexedDB v5 adds provider-scoped state and migrates legacy browser root handles non-destructively', () => {
+  assert.match(source, /createObjectStore\('providerState', \{ keyPath: 'key' \}\)/);
+  assert.match(source, /\['root', 'browser\.root'\]/);
+  assert.match(source, /\['root-id', 'browser\.root-id'\]/);
+  assert.match(source, /handlesStore\.get\(legacyKey\)/);
+  assert.match(source, /providerState\.put\(\{ key: providerKey, value: legacyRequest\.result \}\)/);
+  assert.match(source, /if \(event\.oldVersion < 5\)/);
+  assert.match(source, /currentRequest\.result === undefined/);
+  assert.match(source, /export async function getProviderState\(/);
+  assert.match(source, /export async function setProviderState\(/);
+  assert.match(source, /value\.provider !== 'browser'/);
+  assert.match(source, /provider: 'browser'/);
 });

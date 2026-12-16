@@ -1,4 +1,4 @@
-# PocketFiles Windows Native Host (Phases 1–4)
+# PocketFiles Windows Native Host (v1.0.0)
 
 The Windows native host connects PocketFiles to the local Windows filesystem and Windows Search index. It is a separate native component; loading the extension alone does not install it.
 
@@ -112,3 +112,10 @@ The native host communicates over Chromium Native Messaging and does not make ne
 ### Reinstalling while Chrome is open
 
 The installer publishes every build into `publish\releases\<unique-build-id>` and then updates the Native Messaging manifest to point at the new executable. This avoids trying to overwrite an executable that Chrome may still have running. Older release folders are retained while their host process is active; the installer removes only stale inactive releases it can safely inspect. You can run `Start.bat` again without manually terminating a running PocketFiles native host.
+
+
+## PocketFiles 1.0.0 installer notes
+
+The 1.0.0 `Start.bat` checks that the extension manifest and native installer are present, validates the 32-character Chrome/Edge extension ID, and offers an interactive browser selector when no browser argument is supplied. `Install-NativeHost.ps1` verifies the generated manifest and registered per-user Native Messaging entry. If registration or verification fails, it restores the previously installed manifest. Host executables continue to publish into unique release directories so running native-host processes are not overwritten.
+
+Windows-native sessions do not load the browser indexer or open the browser IndexedDB catalogue. The browser modules are dynamically loaded only when the browser provider is selected, or when a saved browser folder is restored because the native host cannot connect. The **Use browser picker** action remains available while the Windows provider is connected.

@@ -14,7 +14,9 @@ $ProjectPath = Join-Path $PSScriptRoot 'PocketFiles.NativeHost.csproj'
 $PublishRoot = Join-Path $PSScriptRoot 'publish'
 $ReleasesRoot = Join-Path $PublishRoot 'releases'
 $ManifestPath = Join-Path $PSScriptRoot 'pocketfiles-native-host.json'
+$BackupManifestPath = Join-Path $PSScriptRoot ('.pocketfiles-native-host.' + [guid]::NewGuid().ToString('N') + '.bak')
 
+if (-not (Test-Path -LiteralPath $ProjectPath -PathType Leaf)) { throw "Native host project file was not found: $ProjectPath" }
 if (-not $ExtensionId) {
     $ExtensionId = Read-Host 'Enter the PocketFiles extension ID (32 characters a-p)'
 }
@@ -68,23 +70,67 @@ $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 # Write the new manifest beside the current one, then replace it only after
 # the new executable has been built successfully.
 $ManifestTempPath = Join-Path $PSScriptRoot ("pocketfiles-native-host.json.{0}.tmp" -f $PID)
+$hadPreviousManifest = Test-Path -LiteralPath $ManifestPath -PathType Leaf
+if ($hadPreviousManifest) { Copy-Item -LiteralPath $ManifestPath -Destination $BackupManifestPath -Force }
+if ($Browser -eq 'Chrome') {
+    $registryPath = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\' + $HostName
+    $registryRelativePath = 'Software\Google\Chrome\NativeMessagingHosts\' + $HostName
+} else {
+    $registryPath = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\' + $HostName
+    $registryRelativePath = 'Software\Microsoft\Edge\NativeMessagingHosts\' + $HostName
+}
+$registryBase = [Microsoft.Win32.Registry]::CurrentUser
+$existingRegistryKey = $registryBase.OpenSubKey($registryRelativePath, $false)
+$hadPreviousRegistryKey = $null -ne $existingRegistryKey
+$previousRegistryManifest = if ($hadPreviousRegistryKey) { $existingRegistryKey.GetValue('') } else { $null }
+if ($existingRegistryKey) { $existingRegistryKey.Dispose() }
+
 try {
     [System.IO.File]::WriteAllText($ManifestTempPath, $json, $utf8NoBom)
     Move-Item -LiteralPath $ManifestTempPath -Destination $ManifestPath -Force
-}
-finally {
-    if (Test-Path -LiteralPath $ManifestTempPath) {
-        Remove-Item -LiteralPath $ManifestTempPath -Force -ErrorAction SilentlyContinue
+
+    New-Item -Path $registryPath -Force | Out-Null
+    Set-Item -Path $registryPath -Value $ManifestPath
+
+    $registeredManifest = (Get-Item -LiteralPath $registryPath).GetValue('')
+    if (-not (Test-Path -LiteralPath $registeredManifest -PathType Leaf)) {
+        throw 'Native Messaging registry verification failed: registered manifest does not exist.'
+    }
+    $verifiedManifest = Get-Content -LiteralPath $registeredManifest -Raw | ConvertFrom-Json
+    if ($verifiedManifest.name -ne $HostName -or $verifiedManifest.path -ne $HostExecutable -or -not (Test-Path -LiteralPath $verifiedManifest.path -PathType Leaf)) {
+        throw 'Native Messaging manifest verification failed.'
     }
 }
+catch {
+    if ($hadPreviousManifest -and (Test-Path -LiteralPath $BackupManifestPath -PathType Leaf)) {
+        Copy-Item -LiteralPath $BackupManifestPath -Destination $ManifestPath -Force
+    } elseif (-not $hadPreviousManifest -and (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
+        Remove-Item -LiteralPath $ManifestPath -Force -ErrorAction SilentlyContinue
+    }
 
-if ($Browser -eq 'Chrome') {
-    $registryPath = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\' + $HostName
-} else {
-    $registryPath = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\' + $HostName
+    # Roll the registry mapping back as well. A failed update must not leave
+    # Chrome/Edge pointing at a manifest that was removed or restored.
+    try {
+        if ($hadPreviousRegistryKey) {
+            $restoreKey = $registryBase.CreateSubKey($registryRelativePath)
+            if ($null -ne $previousRegistryManifest) {
+                $restoreKey.SetValue('', [string]$previousRegistryManifest, [Microsoft.Win32.RegistryValueKind]::String)
+            } else {
+                $restoreKey.DeleteValue('', $false)
+            }
+            $restoreKey.Dispose()
+        } else {
+            Remove-Item -LiteralPath $registryPath -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        Write-Warning ("Could not fully restore the previous Native Messaging registry mapping: {0}" -f $_.Exception.Message)
+    }
+    throw
 }
-New-Item -Path $registryPath -Force | Out-Null
-Set-Item -Path $registryPath -Value $ManifestPath
+finally {
+    if (Test-Path -LiteralPath $ManifestTempPath) { Remove-Item -LiteralPath $ManifestTempPath -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $BackupManifestPath) { Remove-Item -LiteralPath $BackupManifestPath -Force -ErrorAction SilentlyContinue }
+}
 
 # Keep the newest two releases and any release whose executable is still
 # running. If process paths cannot be inspected, skip cleanup entirely.

@@ -1,3 +1,52 @@
+## 1.0.0 - 2026-12-16
+
+### Stable release baseline
+- Promote the 0.9.0 provider-isolation architecture to the PocketFiles 1.0.0 release baseline.
+- Align the extension manifest, package metadata, visible side-panel version, Windows Native Messaging handshake version, and installer banner at 1.0.0.
+- Add a Windows release-acceptance checklist that distinguishes automated Node.js checks from required browser/native-host end-to-end checks.
+- Keep Native Messaging protocol version 2; the 1.0.0 release does not change the wire protocol.
+
+### Documentation
+- Rewrite `README.md` as a complete project overview covering the product purpose, design rationale, feature sets, provider differences, requirements, installation, data handling, development, and license.
+- Expand `guide.md` into a user guide for connection setup, every user-facing file/search operation, keyboard shortcuts, operation limits, and troubleshooting.
+- Align Windows Native Host documentation with the 1.0.0 release and document the actual Windows installation requirements and limits.
+- Correct the contribution guidance so it matches the Pocketfile Proprietary Source-Available License and PocketFiles-specific workflows.
+
+### Validation boundary
+- Run the complete Node.js regression suite and static project metadata checks before packaging.
+- Windows .NET compilation, PowerShell installation, and real Chrome/Edge filesystem integration must still be verified on a Windows 10/11 x64 machine; the Linux packaging environment cannot perform those end-to-end checks.
+
+## 0.9.0 - 2026-12-16
+
+### Native architecture
+- Replace eager static imports of `index-db.js` and `indexer.js` with lazy dynamic imports that run only after the browser provider is explicitly selected or restored.
+- Keep the browser search worker lazy; it is created only when a browser-mode search is requested.
+- Make native-first startup skip legacy browser-root restoration whenever the Windows native host is available.
+- Add hard native-mode guards to `indexRoot()`, `loadDirectorySurface()`, directory-surface persistence, entire-folder discovery, search-worker startup, IndexedDB search fallback, and visible-metadata hydration.
+- Resolve selected native paths from the resident in-memory page cache or live Windows metadata instead of querying the browser IndexedDB catalogue.
+
+### IndexedDB schema v5
+- Add a `providerState` object store for provider-scoped persisted state.
+- Copy legacy `handles.root` and `handles.root-id` values to `browser.root` and `browser.root-id` only when the new keys are absent; retain the original keys and avoid overwriting future selections on later schema upgrades.
+- Tag existing and newly written catalogue records and metadata as `provider: browser`.
+- Preserve existing browser handles, catalogue rows, and metadata; no destructive database reset is performed.
+- Keep the old handle APIs available for compatibility and maintenance.
+
+### Provider preferences
+- Separate Windows and browser Favorites/Recents storage.
+- Preserve legacy shared Favorites/Recents in both provider scopes during a one-time migration because older records do not identify their source provider.
+- Load and persist provider preferences when the active provider changes.
+
+### Installer
+- Improve `Start.bat` with project/installer checks, extension-ID validation, and Chrome/Edge selection.
+- Strengthen PowerShell installer preflight checks and post-registration manifest verification.
+- Restore the previous native messaging manifest if registration or verification fails.
+- Preserve immutable versioned native-host publishing and per-user (`HKCU`) registration.
+
+### Documentation and tests
+- Document provider isolation, the v5 non-destructive migration, and the updated installation flow.
+- Add regression coverage for native-mode lazy loading, provider-scoped preferences, migration markers, and installer validation/rollback.
+
 # Changelog
 
 ## 0.8.5

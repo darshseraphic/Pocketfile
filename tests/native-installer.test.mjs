@@ -36,7 +36,29 @@ test('Start.bat continues to collect the extension ID and invoke the native inst
   assert.match(startBat, /ExecutionPolicy Bypass/);
 });
 
-test('extension and package metadata are aligned at 0.8.5', () => {
-  assert.equal(manifest.version, '0.8.5');
-  assert.equal(packageJson.version, '0.8.5');
+test('extension and package metadata are aligned at 1.0.0', () => {
+  assert.equal(manifest.version, '1.0.0');
+  assert.equal(packageJson.version, '1.0.0');
+});
+
+
+test('Start.bat validates extension IDs through an environment variable and offers browser selection', () => {
+  assert.match(startBat, /PF_EXTENSION_ID=%EXTENSION_ID%/);
+  assert.match(startBat, /\$env:PF_EXTENSION_ID -notmatch '\^\[a-p\]\{32\}\$'/);
+  assert.match(startBat, /Select browser:/);
+  assert.match(startBat, /Google Chrome/);
+  assert.match(startBat, /Microsoft Edge/);
+  assert.match(startBat, /manifest\.json was not found/);
+});
+
+test('PowerShell installer validates project input and rolls back the old manifest on registration failure', () => {
+  assert.match(installer, /Native host project file was not found/);
+  assert.match(installer, /\$BackupManifestPath/);
+  assert.match(installer, /Native Messaging registry verification failed/);
+  assert.match(installer, /Native Messaging manifest verification failed/);
+  assert.match(installer, /Copy-Item -LiteralPath \$BackupManifestPath -Destination \$ManifestPath -Force/);
+  assert.match(installer, /Get-Content -LiteralPath \$registeredManifest -Raw \| ConvertFrom-Json/);
+  assert.match(installer, /previousRegistryManifest/);
+  assert.match(installer, /registryBase\.CreateSubKey/);
+  assert.match(installer, /Could not fully restore the previous Native Messaging registry mapping/);
 });

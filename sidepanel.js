@@ -1,20 +1,57 @@
-import {
-  deleteIndexRoot,
-  getIndexMetadata,
-  getIndexRecord,
-  getIndexRecordsByPaths,
-  getIndexRecordsPage,
-  getIndexRecordsChunk,
-  getIndexPathsForDirectory,
-  countIndexRecords,
-  deleteUnseenDirectoryRecords,
-  deleteIndexSubtree,
-  getStoredHandle,
-  putIndexRecords,
-  setIndexMetadata,
-  setStoredHandle
-} from './index-db.js';
-import { DIRECTORY_SCAN_MAX_AGE_MS, FILE_METADATA_CONCURRENCY, VISIBLE_METADATA_HYDRATION_LIMIT, metadataNeedsHydration, resolveDirectoryHandle, scanDirectorySurfaceBatched } from './indexer.js';
+// Browser indexing modules are deliberately lazy-loaded. A Windows-native
+// session must not evaluate the browser catalogue/indexer or open IndexedDB.
+let indexDbModulePromise = null;
+let indexerModulePromise = null;
+
+function loadIndexDbModule() {
+  if (!indexDbModulePromise) indexDbModulePromise = import('./index-db.js');
+  return indexDbModulePromise;
+}
+
+function loadIndexerModule() {
+  if (!indexerModulePromise) indexerModulePromise = import('./indexer.js');
+  return indexerModulePromise;
+}
+
+function lazyDbOperation(name) {
+  return async (...args) => {
+    const module = await loadIndexDbModule();
+    return module[name](...args);
+  };
+}
+
+const deleteIndexRoot = lazyDbOperation('deleteIndexRoot');
+const getIndexMetadata = lazyDbOperation('getIndexMetadata');
+const getIndexRecord = lazyDbOperation('getIndexRecord');
+const getIndexRecordsByPaths = lazyDbOperation('getIndexRecordsByPaths');
+const getIndexRecordsPage = lazyDbOperation('getIndexRecordsPage');
+const getIndexRecordsChunk = lazyDbOperation('getIndexRecordsChunk');
+const getIndexPathsForDirectory = lazyDbOperation('getIndexPathsForDirectory');
+const countIndexRecords = lazyDbOperation('countIndexRecords');
+const deleteUnseenDirectoryRecords = lazyDbOperation('deleteUnseenDirectoryRecords');
+const deleteIndexSubtree = lazyDbOperation('deleteIndexSubtree');
+const putIndexRecords = lazyDbOperation('putIndexRecords');
+const setIndexMetadata = lazyDbOperation('setIndexMetadata');
+const getProviderState = lazyDbOperation('getProviderState');
+const setProviderState = lazyDbOperation('setProviderState');
+
+const FILE_METADATA_CONCURRENCY = 3;
+const VISIBLE_METADATA_HYDRATION_LIMIT = 18;
+const DIRECTORY_SCAN_MAX_AGE_MS = 5 * 60 * 1000;
+const FILE_METADATA_MAX_AGE_MS = 5 * 60 * 1000;
+function metadataNeedsHydration(record, now = Date.now(), maxAgeMs = FILE_METADATA_MAX_AGE_MS) {
+  if (!record || record.kind !== 'file') return false;
+  const checkedAt = record.metadataCheckedAt;
+  return !Number.isFinite(checkedAt) || checkedAt <= 0 || now - checkedAt >= maxAgeMs;
+}
+async function resolveDirectoryHandle(...args) {
+  const module = await loadIndexerModule();
+  return module.resolveDirectoryHandle(...args);
+}
+async function scanDirectorySurfaceBatched(...args) {
+  const module = await loadIndexerModule();
+  return module.scanDirectorySurfaceBatched(...args);
+}
 import { calculateVirtualWindow, canLoadMoreDirectoryPage, mergeRecordPage, shouldLoadNextPage } from './list-utils.js';
 import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection } from './selection-utils.js';
 import { fileProviders } from './file-provider.js';
@@ -81,6 +118,10 @@ import { fileProviders } from './file-provider.js';
     selected: new Set(),
     favorites: new Set(),
     recents: [],
+    browserFavorites: new Set(),
+    browserRecents: [],
+    windowsFavorites: new Set(),
+    windowsRecents: [],
     view: 'all',
     grid: false,
     activePreview: null,
@@ -89,8 +130,8 @@ import { fileProviders } from './file-provider.js';
     themePreference: 'system'
   };
 
-  async function idbGet(key) { return getStoredHandle(key); }
-  async function idbSet(key, value) { return setStoredHandle(key, value); }
+  async function idbGet(key) { return getProviderState(`browser.${key}`); }
+  async function idbSet(key, value) { return setProviderState(`browser.${key}`, value); }
 
   const escapeHTML = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
   const basename = (path) => path.split('/').filter(Boolean).pop() || path;
@@ -279,7 +320,10 @@ import { fileProviders } from './file-provider.js';
   }
 
   async function loadPreferences() {
-    const saved = await chrome.storage.local.get(['theme', 'themePreferenceVersion', 'favorites', 'recents']);
+    const saved = await chrome.storage.local.get([
+      'theme', 'themePreferenceVersion', 'favorites', 'recents',
+      'browserFavorites', 'browserRecents', 'windowsFavorites', 'windowsRecents', 'providerPreferencesMigratedV1'
+    ]);
     // System is the new default. Preserve explicit preferences from this version onward.
     const theme = saved.themePreferenceVersion === 3 && ['system', 'light', 'dark'].includes(saved.theme)
       ? saved.theme
@@ -288,8 +332,32 @@ import { fileProviders } from './file-provider.js';
     if (saved.themePreferenceVersion !== 3 || saved.theme !== theme) {
       await chrome.storage.local.set({ theme, themePreferenceVersion: 3 });
     }
-    state.favorites = new Set(saved.favorites || []);
-    state.recents = saved.recents || [];
+    // Older releases used one shared key and did not record which provider
+    // created each entry. Copy legacy values into both provider scopes once so
+    // a user's last active provider does not lose its Favorites or Recents.
+    const migration = {};
+    if (!saved.providerPreferencesMigratedV1) {
+      if (Array.isArray(saved.favorites)) {
+        if (!Array.isArray(saved.browserFavorites)) migration.browserFavorites = saved.favorites;
+        if (!Array.isArray(saved.windowsFavorites)) migration.windowsFavorites = saved.favorites;
+      }
+      if (Array.isArray(saved.recents)) {
+        if (!Array.isArray(saved.browserRecents)) migration.browserRecents = saved.recents;
+        if (!Array.isArray(saved.windowsRecents)) migration.windowsRecents = saved.recents;
+      }
+      migration.providerPreferencesMigratedV1 = true;
+    }
+    if (Object.keys(migration).length) await chrome.storage.local.set(migration);
+    state.browserFavorites = new Set(migration.browserFavorites ?? saved.browserFavorites ?? []);
+    state.browserRecents = migration.browserRecents ?? saved.browserRecents ?? [];
+    state.windowsFavorites = new Set(migration.windowsFavorites ?? saved.windowsFavorites ?? []);
+    state.windowsRecents = migration.windowsRecents ?? saved.windowsRecents ?? [];
+    applyProviderPreferences();
+  }
+
+  function applyProviderPreferences() {
+    state.favorites = new Set(state.nativeMode ? state.windowsFavorites : state.browserFavorites);
+    state.recents = [...(state.nativeMode ? state.windowsRecents : state.browserRecents)];
   }
 
   const systemThemeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -303,10 +371,22 @@ import { fileProviders } from './file-provider.js';
     });
   }
   async function persistFavorites() {
-    await chrome.storage.local.set({ favorites: [...state.favorites] });
+    if (state.nativeMode) {
+      state.windowsFavorites = new Set(state.favorites);
+      await chrome.storage.local.set({ windowsFavorites: [...state.windowsFavorites] });
+    } else {
+      state.browserFavorites = new Set(state.favorites);
+      await chrome.storage.local.set({ browserFavorites: [...state.browserFavorites] });
+    }
   }
   async function persistRecents() {
-    await chrome.storage.local.set({ recents: state.recents.slice(0, 20) });
+    if (state.nativeMode) {
+      state.windowsRecents = state.recents.slice(0, 20);
+      await chrome.storage.local.set({ windowsRecents: state.windowsRecents });
+    } else {
+      state.browserRecents = state.recents.slice(0, 20);
+      await chrome.storage.local.set({ browserRecents: state.browserRecents });
+    }
   }
 
   async function ensurePermission(handle, mode = 'readwrite', ask = false) {
@@ -325,7 +405,6 @@ import { fileProviders } from './file-provider.js';
     setFolderActionLabel('Connecting…');
     setConnected(false, 'Connecting…');
     setFooter('Connecting to the Windows filesystem…');
-    setBrowserPickerFallback(false);
 
     try {
       // Native Messaging can be awaited safely here because the Windows host
@@ -350,7 +429,7 @@ import { fileProviders } from './file-provider.js';
       setScan(false);
       if (!nativeRoot) {
         // Cancellation preserves the previously connected folder.
-        setBrowserPickerFallback(false);
+        setBrowserPickerFallback(!state.root || state.nativeMode);
         if (state.root) {
           setConnected(true, state.nativeMode ? 'Windows connected' : state.root.name);
           setFooter(state.nativeMode ? 'Windows filesystem · live directory listing' : 'Folder selection cancelled');
@@ -360,7 +439,6 @@ import { fileProviders } from './file-provider.js';
         }
         return;
       }
-      setBrowserPickerFallback(false);
       await activateNativeRoot(nativeRoot);
     } catch (error) {
       setScan(false);
@@ -415,9 +493,13 @@ import { fileProviders } from './file-provider.js';
 
     try {
       const handle = await pickerPromise;
+      // Browser persistence/indexing modules are loaded only after the user
+      // explicitly chooses browser mode.
+      await Promise.all([loadIndexDbModule(), loadIndexerModule()]);
       state.nativeMode = false;
       state.nativeRoot = null;
       fileProviders.useBrowser();
+      applyProviderPreferences();
       setNativeModeUI(false);
       setBrowserPickerFallback(false);
 
@@ -504,6 +586,7 @@ import { fileProviders } from './file-provider.js';
     state.nativeMode = true;
     state.nativeRoot = nativeRoot;
     fileProviders.useWindows();
+    applyProviderPreferences();
     state.rootId = nativeRoot.id;
     state.root = { id: nativeRoot.id, name: nativeRoot.name, path: nativeRoot.path, native: true };
     state.current = { name: nativeRoot.name, path: nativeRoot.path, native: true };
@@ -532,6 +615,7 @@ import { fileProviders } from './file-provider.js';
     resetSearchIndex();
     clearDragFileCache();
     setNativeModeUI(true);
+    setBrowserPickerFallback(true);
     setConnected(true, 'Windows connected');
     setFolderActionLabel('Change folder');
     setFooter('Windows filesystem · live directory listing');
@@ -555,7 +639,9 @@ import { fileProviders } from './file-provider.js';
     try {
       const windows = await fileProviders.connectWindows();
       setConnected(true, 'Windows ready');
-      setBrowserPickerFallback(false);
+      // Keep the browser provider explicitly selectable even when the native
+      // host is installed; users may choose either backend for a session.
+      setBrowserPickerFallback(true);
       const [roots, saved] = await Promise.all([
         windows.listRoots(),
         chrome.storage.local.get('nativeRootId')
@@ -574,8 +660,12 @@ import { fileProviders } from './file-provider.js';
 
   async function restoreFolder() {
     try {
+      // The database is needed to check for a saved browser root, but the
+      // recursive indexer is loaded only if there is actually a root to restore.
+      await loadIndexDbModule();
       const handle = await idbGet('root');
       if (!handle) return;
+      await loadIndexerModule();
 
       state.rootId = await idbGet('root-id');
       if (!state.rootId) {
@@ -587,6 +677,7 @@ import { fileProviders } from './file-provider.js';
       // checks permission. A permission prompt must never hide the cached index.
       state.root = handle;
       state.current = handle;
+      setBrowserPickerFallback(false);
       state.currentPath = [];
       state.permissionGranted = false;
       setConnected(false, 'Checking folder');
@@ -713,6 +804,7 @@ import { fileProviders } from './file-provider.js';
   }
 
   function ensureSearchWorker() {
+    if (state.nativeMode) return null;
     if (state.searchWorker) return state.searchWorker;
     if (typeof Worker === 'undefined') return null;
 
@@ -761,6 +853,7 @@ import { fileProviders } from './file-provider.js';
   }
 
   async function ensureSearchWorkerIndexed(worker) {
+    if (state.nativeMode) return false;
     if (state.searchWorkerIndexed && state.searchWorkerRootId === state.rootId) return true;
     if (state.searchWorkerIndexingPromise) return state.searchWorkerIndexingPromise;
 
@@ -828,6 +921,7 @@ import { fileProviders } from './file-provider.js';
   }
 
   async function loadSearchResultPage(reset = false, requestId = state.searchRequestId) {
+    if (state.nativeMode) return;
     if (requestId !== state.searchRequestId) return;
     if (state.searchResultLoading) return;
     if (reset) {
@@ -873,6 +967,7 @@ import { fileProviders } from './file-provider.js';
   }
 
   async function runSearchFallback(query, requestId) {
+    if (state.nativeMode) return;
     const normalized = query.toLocaleLowerCase();
     const paths = [];
     let afterPath = null;
@@ -1256,6 +1351,7 @@ import { fileProviders } from './file-provider.js';
     onWorkerUpdate = null,
     shouldCancel = () => false
   } = {}) {
+    if (state.nativeMode) return null;
     const rootId = state.rootId;
     if (!rootId || !state.permissionGranted) return null;
 
@@ -1341,6 +1437,7 @@ import { fileProviders } from './file-provider.js';
   // an explicit Entire folder traversal can overlap; allowing both to stamp
   // lastSeenScanId would make one scan mistake the other's records for deletions.
   async function persistDirectorySurface(handle, path, options = {}) {
+    if (state.nativeMode) return null;
     const rootId = state.rootId;
     if (!rootId) return null;
     const lockKey = `${rootId}\u0000${path}`;
@@ -1361,6 +1458,8 @@ import { fileProviders } from './file-provider.js';
   }
 
   async function loadDirectorySurface({ force = false, quiet = false } = {}) {
+    // Windows mode lists directories directly through the native provider.
+    if (state.nativeMode) return null;
     if (!state.root || !state.current || !state.permissionGranted) return null;
     if (state.fullFolderScanPromise) await state.fullFolderScanPromise;
     const path = state.currentPath.join('/');
@@ -1447,6 +1546,7 @@ import { fileProviders } from './file-provider.js';
   }
 
   async function discoverEntireFolder() {
+    if (state.nativeMode) return { cancelled: false, unavailable: true, skipped: true };
     if (!state.root || !state.permissionGranted) return { cancelled: false, unavailable: true };
     if (state.fullFolderScanPromise) return state.fullFolderScanPromise;
 
@@ -1604,6 +1704,8 @@ import { fileProviders } from './file-provider.js';
   }
 
   async function indexRoot({ force = false } = {}) {
+    // Hard boundary: native sessions must never invoke browser catalogue work.
+    if (state.nativeMode) return;
     if (!state.root) return;
     if (state.fullFolderScanPromise) {
       cancelEntireFolderScan();
@@ -2304,8 +2406,27 @@ import { fileProviders } from './file-provider.js';
   }
 
   async function getRecordsForPaths(paths = []) {
-    const output = [];
     const uniquePaths = [...new Set(paths)].filter(Boolean);
+    if (state.nativeMode) {
+      const output = [];
+      for (const path of uniquePaths) {
+        const resident = state.recordMap.get(path);
+        if (resident) {
+          output.push(resident);
+          continue;
+        }
+        try {
+          const metadata = await fileProviders.windows.getMetadata(state.rootId, path);
+          output.push({ ...metadata, native: true, rootId: state.rootId });
+        } catch (error) {
+          // Recent/Favorite entries can become stale after external deletion.
+          console.debug(`PocketFiles skipped unavailable native item ${path}:`, describeError(error));
+        }
+      }
+      return output;
+    }
+
+    const output = [];
     for (let offset = 0; offset < uniquePaths.length; offset += 250) {
       const batch = await getIndexRecordsByPaths(state.rootId, uniquePaths.slice(offset, offset + 250));
       output.push(...batch);
@@ -3238,7 +3359,10 @@ import { fileProviders } from './file-provider.js';
     updateTabs();
     await loadPreferences();
     const nativeAvailable = await initializeNativeProvider();
-    if (!state.nativeMode) await restoreFolder();
+    // If the Windows host is available, remain on the native-first landing
+    // screen. Do not load the browser database/indexer just to restore an old
+    // browser root; users can explicitly select the separate browser picker.
+    if (!nativeAvailable && !state.nativeMode) await restoreFolder();
     if (!state.root) setConnected(nativeAvailable, nativeAvailable ? 'Windows ready' : 'Not connected');
     if (!state.nativeMode) setNativeModeUI(false);
   }

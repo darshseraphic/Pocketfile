@@ -44,7 +44,7 @@ internal static class NativeOperations
     {
         protocol = "pocketfiles.native",
         protocolVersion = ProtocolVersion,
-        hostVersion = "0.8.5",
+        hostVersion = "1.0.0",
         platform = "windows",
         capabilities = Capabilities()
     };

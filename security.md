@@ -38,3 +38,8 @@ Please do not publicly disclose an exploitable issue until the maintainer has ha
 ## Scope
 
 This policy describes the current project implementation and is not a guarantee that PocketFiles is free of vulnerabilities. Review the source and release notes before use.
+
+
+## Provider isolation in 1.0.0
+
+Windows-native mode does not open the browser IndexedDB catalogue or load the browser indexer. Browser handles and catalogue records are retained for browser mode and are migrated in place; the migration adds provider labels and copies legacy root state into a provider-scoped store without deleting user data. Windows file data remains accessed through registered native roots and is not mirrored into IndexedDB.
