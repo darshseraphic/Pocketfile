@@ -223,11 +223,10 @@ test('native search uses SystemIndex, ISearchQueryHelper, scoped queries and OLE
   assert.match(programSource, /SearchRequestManager\.Start/);
 });
 
-test('Start.bat prompts for the extension ID and invokes the installer without an execution-policy prompt', () => {
-  assert.match(startBatSource, /set \/p "EXTENSION_ID=/i);
+test('Start.bat invokes the guided setup without requiring manual extension-ID copy/paste', () => {
+  assert.doesNotMatch(startBatSource, /EXTENSION_ID=/i);
+  assert.match(startBatSource, /Setup-PocketFiles\.ps1/i);
   assert.match(startBatSource, /ExecutionPolicy Bypass/i);
-  assert.match(startBatSource, /Install-NativeHost\.ps1/i);
-  assert.match(startBatSource, /native-host\\windows/i);
 });
 
 test('NativeBridge correlates responses and closes pending requests on disconnect', async () => {

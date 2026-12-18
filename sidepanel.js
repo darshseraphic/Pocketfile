@@ -3312,10 +3312,18 @@ let workspaceLaunch = null;
     $('#action-dialog-message').textContent = message;
     $('#action-dialog-label').textContent = label;
     $('#action-dialog-subtitle').textContent = state.nativeRoot?.path || 'Windows filesystem operation';
-    inputWrap.hidden = !input;
+    const hasInput = Boolean(input);
+    const inputIsRequired = hasInput && Boolean(required);
+    inputWrap.hidden = !hasInput;
+    // A hidden required control still participates in native form validation and
+    // causes Chrome's "invalid form control is not focusable" error. Disable it
+    // whenever the dialog is a confirmation-only prompt.
+    inputElement.disabled = !hasInput;
+    inputElement.required = inputIsRequired;
+    inputElement.setAttribute('aria-required', String(inputIsRequired));
+    inputElement.setCustomValidity('');
     inputElement.value = value;
     inputElement.placeholder = placeholder;
-    inputElement.required = Boolean(required);
     confirmButton.textContent = confirmLabel;
     confirmButton.classList.toggle('button-danger', danger);
 

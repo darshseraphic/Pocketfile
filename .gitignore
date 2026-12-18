@@ -17,11 +17,6 @@ venv/
 env/
 .pytest_cache/
 
-# PyInstaller output for the optional Desktop Bridge
-/native-host/build/
-/native-host/dist/
-/native-host/pocketfiles-native-host-launcher
-
 # Local environment variables and secrets
 .env
 .env.*
@@ -35,3 +30,10 @@ env/
 /native-host/windows/obj/
 /native-host/windows/publish/
 /native-host/windows/pocketfiles-native-host.json
+
+# Release packaging and code-signing material
+/native-host/windows/prebuilt/
+/release-artifacts/
+*.pfx
+*.p12
+*.p7b

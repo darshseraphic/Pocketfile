@@ -1,0 +1,134 @@
+name: Build and publish Windows Native Host
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  windows-native-release:
+    name: Build Windows x64 Native Host release asset
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js for regression tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Run complete JavaScript, C#, and PowerShell installer tests
+        run: npm test
+
+      - name: Read and verify release version
+        id: version
+        shell: pwsh
+        run: |
+          $manifest = Get-Content manifest.json -Raw | ConvertFrom-Json
+          $expectedTag = "v$($manifest.version)"
+          if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+            throw "Tag '$env:GITHUB_REF_NAME' does not match manifest version '$expectedTag'."
+          }
+          "version=$($manifest.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Publish self-contained Native Host
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'PocketFiles.NativeHost.publish'
+          dotnet publish native-host/windows/PocketFiles.NativeHost.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -o $output
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed.' }
+          $exe = Join-Path $output 'PocketFiles.NativeHost.exe'
+          if (-not (Test-Path $exe -PathType Leaf)) { throw 'Published Native Host executable is missing.' }
+          "PUBLISH_DIR=$output" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Detect code-signing configuration
+        id: signing
+        shell: pwsh
+        env:
+          POCKETFILES_SIGNING_PFX_BASE64: ${{ secrets.POCKETFILES_SIGNING_PFX_BASE64 }}
+          POCKETFILES_SIGNING_PFX_PASSWORD: ${{ secrets.POCKETFILES_SIGNING_PFX_PASSWORD }}
+        run: |
+          $hasPfx = -not [string]::IsNullOrWhiteSpace($env:POCKETFILES_SIGNING_PFX_BASE64)
+          $hasPassword = -not [string]::IsNullOrWhiteSpace($env:POCKETFILES_SIGNING_PFX_PASSWORD)
+          if ($hasPfx -xor $hasPassword) { throw 'Both code-signing GitHub secrets must be configured together.' }
+          $configured = $hasPfx -and $hasPassword
+          "configured=$($configured.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Authenticode-sign Native Host when signing secrets are configured
+        if: steps.signing.outputs.configured == 'true'
+        shell: pwsh
+        env:
+          POCKETFILES_SIGNING_PFX_BASE64: ${{ secrets.POCKETFILES_SIGNING_PFX_BASE64 }}
+          POCKETFILES_SIGNING_PFX_PASSWORD: ${{ secrets.POCKETFILES_SIGNING_PFX_PASSWORD }}
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'pocketfiles-code-signing.pfx'
+          $certificate = $null
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:POCKETFILES_SIGNING_PFX_BASE64))
+            $securePassword = ConvertTo-SecureString $env:POCKETFILES_SIGNING_PFX_PASSWORD -AsPlainText -Force
+            $certificate = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation 'Cert:\CurrentUser\My' -Password $securePassword
+            if (-not $certificate) { throw 'Could not import the code-signing certificate.' }
+            $exe = Join-Path $env:PUBLISH_DIR 'PocketFiles.NativeHost.exe'
+            $signature = Set-AuthenticodeSignature -FilePath $exe -Certificate $certificate -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com'
+            if ($signature.Status -ne 'Valid') { throw "Authenticode signing failed: $($signature.StatusMessage)" }
+            $verified = Get-AuthenticodeSignature -FilePath $exe
+            if ($verified.Status -ne 'Valid') { throw 'Signed executable did not pass Authenticode verification.' }
+            'Authenticode signature: valid' | Set-Content (Join-Path $env:RUNNER_TEMP 'SIGNING-STATUS.txt')
+          } finally {
+            Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
+            if ($certificate) {
+              Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $certificate.Thumbprint) -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Mark unsigned release when no signing certificate is configured
+        if: steps.signing.outputs.configured != 'true'
+        shell: pwsh
+        run: |
+          @'
+          Authenticode signature: not configured
+          The release ZIP is distributed over HTTPS and accompanied by a SHA-256 checksum.
+          Configure POCKETFILES_SIGNING_PFX_BASE64 and POCKETFILES_SIGNING_PFX_PASSWORD GitHub Actions secrets to sign future release binaries.
+          '@ | Set-Content (Join-Path $env:RUNNER_TEMP 'SIGNING-STATUS.txt')
+
+      - name: Package and checksum release assets
+        shell: pwsh
+        run: |
+          $hostZip = Join-Path $env:RUNNER_TEMP 'PocketFiles.NativeHost-win-x64.zip'
+          Compress-Archive -Path (Join-Path $env:PUBLISH_DIR '*') -DestinationPath $hostZip -CompressionLevel Optimal
+          $hostHash = (Get-FileHash -LiteralPath $hostZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hostHash  PocketFiles.NativeHost-win-x64.zip" | Set-Content "$hostZip.sha256" -Encoding ascii
+
+          $version = '${{ steps.version.outputs.version }}'
+          $projectZip = Join-Path $env:RUNNER_TEMP "PocketFiles-$version-Windows.zip"
+          git archive --format=zip "--output=$projectZip" HEAD
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $projectZip -PathType Leaf)) { throw 'Could not create the complete PocketFiles Windows release ZIP.' }
+          $projectHash = (Get-FileHash -LiteralPath $projectZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$projectHash  $(Split-Path -Leaf $projectZip)" | Set-Content "$projectZip.sha256" -Encoding ascii -Encoding ascii
+
+          "PROJECT_ZIP=$projectZip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Create GitHub Release and upload setup assets
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          overwrite_files: true
+          files: |
+            ${{ runner.temp }}/PocketFiles.NativeHost-win-x64.zip
+            ${{ runner.temp }}/PocketFiles.NativeHost-win-x64.zip.sha256
+            ${{ runner.temp }}/PocketFiles-*-Windows.zip
+            ${{ runner.temp }}/PocketFiles-*-Windows.zip.sha256
+            ${{ runner.temp }}/SIGNING-STATUS.txt

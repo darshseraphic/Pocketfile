@@ -127,9 +127,20 @@ test('Native UI wires Open, Properties, Rename, Move, Delete, New Folder, and dr
   assert.match(cssSource, /\.action-dialog-field/);
 });
 
-test('Extension metadata identifies the 1.2.0 Explorer workspace release', () => {
+test('Action dialog disables its hidden input in confirmation-only mode', () => {
+  assert.match(htmlSource, /<input id="action-dialog-input" name="actionValue"/);
+  assert.match(panelSource, /const hasInput = Boolean\(input\);/);
+  assert.match(panelSource, /const inputIsRequired = hasInput && Boolean\(required\);/);
+  assert.match(panelSource, /inputWrap\.hidden = !hasInput;/);
+  assert.match(panelSource, /inputElement\.disabled = !hasInput;/);
+  assert.match(panelSource, /inputElement\.required = inputIsRequired;/);
+  assert.match(panelSource, /inputElement\.setAttribute\('aria-required', String\(inputIsRequired\)\);/);
+  assert.match(panelSource, /inputElement\.setCustomValidity\(''\);/);
+});
+
+test('Extension metadata identifies the 1.3.1 form-validation hotfix', () => {
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.version, '1.2.0');
+  assert.equal(manifest.version, '1.3.1');
 });
 
 

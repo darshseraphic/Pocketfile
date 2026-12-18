@@ -18,11 +18,11 @@ const [manifestText, packageText, html, startBat, hostOperations, readme, guide,
 const manifest = JSON.parse(manifestText);
 const packageJson = JSON.parse(packageText);
 
-test('1.2.0 extension metadata is aligned while the unchanged native host remains compatible', () => {
-  assert.equal(manifest.version, '1.2.0');
-  assert.equal(packageJson.version, '1.2.0');
-  assert.match(html, /class="version-pill">1\.2\.0</);
-  assert.match(startBat, /POCKETFILES 1\.2\.0 - WINDOWS SETUP/);
+test('1.3.1 extension metadata is aligned while the unchanged native host remains compatible', () => {
+  assert.equal(manifest.version, '1.3.1');
+  assert.equal(packageJson.version, '1.3.1');
+  assert.match(html, /class="version-pill">1\.3\.1</);
+  assert.match(startBat, /POCKETFILES 1\.3\.1 - QUICK SETUP/);
   assert.match(hostOperations, /hostVersion = "1\.0\.0"/);
   assert.match(hostOperations, /protocolVersion = ProtocolVersion/);
   assert.match(hostOperations, /ProtocolVersion = 2/);
@@ -37,8 +37,8 @@ test('README explains the product purpose, design rationale, provider split, and
     '## Install PocketFiles',
     'Load unpacked',
     'Start.bat',
-    '## How local data is handled',
-    'Pocketfile Proprietary Source-Available License'
+    '## What do I need before installing it?',
+    'MIT License'
   ]) assert.ok(readme.includes(phrase), `README is missing: ${phrase}`);
 });
 
@@ -57,13 +57,13 @@ test('User guide documents the major functions and practical troubleshooting', (
     'Keyboard shortcuts and appearance',
     'Troubleshooting',
     'folder picker does not appear',
-    'build fails because .NET is missing',
+    'precompiled host download or checksum verification fails',
     'filename does not appear in Windows search'
   ]) assert.ok(guide.toLowerCase().includes(phrase.toLowerCase()), `Guide is missing: ${phrase}`);
 });
 
-test('Native host and security documentation are linked to the 1.0 release behavior', () => {
-  assert.match(hostReadme, /PocketFiles Windows Native Host \(v1\.0\.0\)/);
-  assert.match(hostReadme, /publishes every build into/);
+test('Native host and security documentation are linked to the current release behavior', () => {
+  assert.match(hostReadme, /PocketFiles Windows Native Host/);
+  assert.match(hostReadme, /unique release directories/);
   assert.match(security, /Provider isolation in 1\.0\.0/);
 });

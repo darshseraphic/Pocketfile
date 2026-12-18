@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 const installer = await readFile(new URL('../native-host/windows/Install-NativeHost.ps1', import.meta.url), 'utf8');
 const startBat = await readFile(new URL('../Start.bat', import.meta.url), 'utf8');
+const setupScript = await readFile(new URL('../Setup-PocketFiles.ps1', import.meta.url), 'utf8');
 const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
 const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -30,24 +31,23 @@ test('installer protects active releases during old-version cleanup', () => {
   assert.match(installer, /Skipped old-release cleanup because a running native host could not be inspected/);
 });
 
-test('Start.bat continues to collect the extension ID and invoke the native installer', () => {
-  assert.match(startBat, /set \/p "EXTENSION_ID=/i);
-  assert.match(startBat, /Install-NativeHost\.ps1/);
+test('Start.bat delegates one-command setup without asking users to copy the extension ID', () => {
+  assert.doesNotMatch(startBat, /EXTENSION_ID=/i);
+  assert.match(startBat, /Setup-PocketFiles\.ps1/);
   assert.match(startBat, /ExecutionPolicy Bypass/);
 });
 
-test('extension and package metadata are aligned at 1.2.0', () => {
-  assert.equal(manifest.version, '1.2.0');
-  assert.equal(packageJson.version, '1.2.0');
+test('extension and package metadata are aligned at 1.3.1', () => {
+  assert.equal(manifest.version, '1.3.1');
+  assert.equal(packageJson.version, '1.3.1');
 });
 
 
-test('Start.bat validates extension IDs through an environment variable and offers browser selection', () => {
-  assert.match(startBat, /PF_EXTENSION_ID=%EXTENSION_ID%/);
-  assert.match(startBat, /\$env:PF_EXTENSION_ID -notmatch '\^\[a-p\]\{32\}\$'/);
-  assert.match(startBat, /Select browser:/);
+test('Start.bat offers browser selection and calls the automated setup script', () => {
+  assert.match(startBat, /Select your browser:/);
   assert.match(startBat, /Google Chrome/);
   assert.match(startBat, /Microsoft Edge/);
+  assert.match(startBat, /Setup-PocketFiles\.ps1/);
   assert.match(startBat, /manifest\.json was not found/);
 });
 
@@ -61,4 +61,26 @@ test('PowerShell installer validates project input and rolls back the old manife
   assert.match(installer, /previousRegistryManifest/);
   assert.match(installer, /registryBase\.CreateSubKey/);
   assert.match(installer, /Could not fully restore the previous Native Messaging registry mapping/);
+});
+
+
+test('native installer accepts a prebuilt executable without requiring the SDK', () => {
+  assert.match(installer, /\[string\]\$PrebuiltHostPath/);
+  assert.match(installer, /\[switch\]\$BuildFromSource/);
+  assert.match(installer, /Installing the verified precompiled/);
+  assert.match(installer, /Choose either -PrebuiltHostPath or -BuildFromSource/);
+});
+
+
+test('setup auto-detects the loaded extension ID from the browser profile', () => {
+  assert.match(setupScript, /Find-PocketFilesExtensionId/);
+  assert.match(setupScript, /extensions\.settings/);
+  assert.match(setupScript, /Press Enter after PocketFiles appears/);
+  assert.match(setupScript, /Enter the PocketFiles extension ID shown on the browser extensions page/);
+});
+
+test('setup fetches the matching prebuilt release and verifies its checksum', () => {
+  assert.match(setupScript, /PocketFiles\.NativeHost-win-x64\.zip/);
+  assert.match(setupScript, /Get-FileHash -LiteralPath \$zipPath -Algorithm SHA256/);
+  assert.match(setupScript, /releases\/download/);
 });

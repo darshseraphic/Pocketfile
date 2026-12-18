@@ -1,36 +1,34 @@
-# PocketFiles Windows Native Host (v1.0.0)
+# PocketFiles Windows Native Host
 
 The Windows native host connects PocketFiles to the local Windows filesystem and Windows Search index. It is a separate native component; loading the extension alone does not install it.
 
-## Requirements
+## Requirements for normal users
 
 - Windows 10 or Windows 11 (x64).
-- Chrome or Microsoft Edge with PocketFiles loaded as an unpacked extension.
-- .NET 10 SDK on the machine used to install/build the host.
-- The exact PocketFiles extension ID from `chrome://extensions` or `edge://extensions`.
-- Windows Search enabled for indexed-content search. Filename searches can use the approved-root live fallback when Windows Search is unavailable or does not contain the queried item.
+- Chrome or Microsoft Edge.
+- Internet access to download the version-matched precompiled Native Host ZIP and checksum from the PocketFiles GitHub Release.
 
-The installer publishes a self-contained `win-x64` host executable. End users do not need a separate .NET runtime after installation, but the .NET SDK is needed to build it from this source package. The build restores the `System.Data.OleDb` dependency as part of `dotnet publish`.
+Normal users do not need the .NET SDK, NuGet, Git, or Node.js. The host is published as a self-contained Windows x64 executable by the release workflow.
 
 ## One-step setup with Start.bat
 
-1. Load PocketFiles as an unpacked extension and copy its 32-character extension ID from the browser extensions page.
-2. From the project root (the directory containing `manifest.json`), double-click `Start.bat`.
-3. Paste the extension ID when prompted.
+1. Extract the PocketFiles release ZIP to a stable folder.
+2. Double-click `Start.bat` and select Chrome or Edge.
+3. On first setup, enable Developer mode on the browser extensions page, click **Load unpacked**, and select the PocketFiles project folder.
+4. Return to the setup window. It automatically detects the extension ID from the browser profile, downloads and checksum-verifies the precompiled host, and registers it.
+5. Reload PocketFiles and select **Connect folder**.
 
-`Start.bat` invokes PowerShell with a process-scoped execution-policy bypass, builds and publishes the native host, writes the Native Messaging manifest, and registers the host for Chrome. For Edge, run `Start.bat Edge` from Command Prompt or PowerShell. No administrator privileges are required.
+The browser's one-time **Load unpacked** confirmation remains necessary while PocketFiles is distributed outside the Chrome Web Store. `Start.bat` opens the extensions page for you and removes the separate extension-ID copy/paste step.
 
-After the script reports success, reload PocketFiles on the browser extensions page, open the side panel, and select **Connect folder**. The native Windows folder picker opens. Choose the folder to approve it for PocketFiles.
+### Developer source build (optional)
 
-### Manual installer (alternative)
-
-From this directory, run:
+Contributors can build from source on Windows with the .NET 10 SDK and NuGet access:
 
 ```powershell
-.\Install-NativeHost.ps1 -ExtensionId YOUR_32_CHARACTER_EXTENSION_ID -Browser Chrome
+.\Install-NativeHost.ps1 -ExtensionId YOUR_EXTENSION_ID -Browser Chrome -BuildFromSource
 ```
 
-Use `-Browser Edge` when PocketFiles is installed in Edge.
+For Edge, change `-Browser Chrome` to `-Browser Edge`. The automated Windows test harness uses this source-build path.
 
 ## What the native host provides
 
@@ -100,13 +98,13 @@ Use `-Browser Edge` for Edge. This removes the Native Messaging registration but
 
 ## Troubleshooting installation
 
-- **Host unavailable:** confirm the installer used the correct browser and current extension ID, then reload PocketFiles.
-- **Extension ID changed:** rerun `Start.bat` and enter the current ID, or rerun the PowerShell installer.
-- **Build fails:** confirm the .NET 10 SDK is installed and that package restore can reach NuGet; rerun `Start.bat`.
+- **Host unavailable:** rerun `Start.bat` from the same project folder, select the browser where PocketFiles is loaded, and reload the extension.
+- **Extension ID not detected:** ensure PocketFiles was loaded unpacked from the exact folder containing `Start.bat`. If the browser profile is non-standard or locked, use the ID fallback offered by setup.
+- **Prebuilt host download fails:** confirm the matching GitHub Release contains the native-host ZIP and checksum. Install the .NET 10 SDK only if you are intentionally building from source.
 - **A folder is unavailable:** the drive may be disconnected, the folder may have moved, or Windows may deny access. Choose it again from PocketFiles.
 - **A linked directory will not open:** native browsing deliberately blocks traversal through child symbolic links, junctions, and other reparse-point directories.
 
-The native host communicates over Chromium Native Messaging and does not make network requests at runtime. Package restore during installation may access NuGet to download the build dependency.
+The native host communicates over Chromium Native Messaging and does not make network requests at runtime. Normal setup downloads the precompiled release binary and checksum over HTTPS; NuGet is used only for developer source builds and CI.
 
 
 ### Reinstalling while Chrome is open
@@ -114,8 +112,28 @@ The native host communicates over Chromium Native Messaging and does not make ne
 The installer publishes every build into `publish\releases\<unique-build-id>` and then updates the Native Messaging manifest to point at the new executable. This avoids trying to overwrite an executable that Chrome may still have running. Older release folders are retained while their host process is active; the installer removes only stale inactive releases it can safely inspect. You can run `Start.bat` again without manually terminating a running PocketFiles native host.
 
 
-## PocketFiles 1.0.0 installer notes
+## Current installer notes
 
-The 1.0.0 `Start.bat` checks that the extension manifest and native installer are present, validates the 32-character Chrome/Edge extension ID, and offers an interactive browser selector when no browser argument is supplied. `Install-NativeHost.ps1` verifies the generated manifest and registered per-user Native Messaging entry. If registration or verification fails, it restores the previously installed manifest. Host executables continue to publish into unique release directories so running native-host processes are not overwritten.
+`Start.bat` calls the root-level `Setup-PocketFiles.ps1`. The setup script detects the extension ID by matching the loaded unpacked extension path in the selected browser profile, downloads the version-matched precompiled Native Host ZIP and SHA-256 checksum from the GitHub Release, verifies the checksum, and passes the executable to `Install-NativeHost.ps1`. Normal users do not need the .NET SDK or NuGet. Contributors and CI can still request a source build with `-BuildFromSource`.
+
+The browser requires the user to approve **Developer mode → Load unpacked** once when PocketFiles is distributed as an unpacked extension. The setup script opens the correct extensions page and waits for that action; it cannot silently install an unpacked extension on an unmanaged consumer browser.
+
+`Install-NativeHost.ps1` verifies the generated manifest and registered per-user Native Messaging entry. If registration or verification fails, it restores the previously installed manifest. Host executables continue to install into unique release directories so running native-host processes are not overwritten.
 
 Windows-native sessions do not load the browser indexer or open the browser IndexedDB catalogue. The browser modules are dynamically loaded only when the browser provider is selected, or when a saved browser folder is restored because the native host cannot connect. The **Use browser picker** action remains available while the Windows provider is connected.
+
+
+## Release signing (maintainers)
+
+The tagged release workflow can Authenticode-sign `PocketFiles.NativeHost.exe` before publishing it. A normal public release should use a code-signing certificate issued by a trusted certificate authority and containing the corresponding private key. Add these GitHub repository Actions secrets:
+
+- `POCKETFILES_SIGNING_PFX_BASE64`: Base64-encoded PFX bytes.
+- `POCKETFILES_SIGNING_PFX_PASSWORD`: the PFX password.
+
+Generate the Base64 value on a trusted maintainer machine with:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\secure\PocketFiles-CodeSigning.pfx')) | Set-Clipboard
+```
+
+Paste it into the first GitHub secret and store the PFX password in the second. Do not commit the PFX or expose its private key. After saving both secrets, re-run the `Build and publish Windows Native Host` workflow for the `v<manifest-version>` tag. The workflow replaces the release assets with an Authenticode-signed executable and a newly generated SHA-256 checksum. If secrets are absent, it publishes an unsigned build with a `SIGNING-STATUS.txt` note; end-user setup warns and requires explicit confirmation before installing it.

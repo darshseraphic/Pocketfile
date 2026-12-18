@@ -8,40 +8,6 @@
 
   if (year) year.textContent = String(new Date().getFullYear());
 
-  const copyCommandButton = document.querySelector('.copy-command');
-  const cloneCommand = document.getElementById('clone-command-text');
-  copyCommandButton?.addEventListener('click', async () => {
-    if (!cloneCommand) return;
-    const command = cloneCommand.textContent.trim();
-    let copied = false;
-
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(command);
-        copied = true;
-      }
-    } catch { /* Use the fallback below when clipboard access is unavailable. */ }
-
-    if (!copied) {
-      const temporaryInput = document.createElement('textarea');
-      temporaryInput.value = command;
-      temporaryInput.setAttribute('readonly', '');
-      temporaryInput.style.position = 'fixed';
-      temporaryInput.style.opacity = '0';
-      document.body.appendChild(temporaryInput);
-      temporaryInput.select();
-      try { copied = document.execCommand('copy'); } catch { copied = false; }
-      temporaryInput.remove();
-    }
-
-    copyCommandButton.textContent = copied ? 'Copied' : 'Select command';
-    copyCommandButton.setAttribute('aria-label', copied ? 'Command copied' : 'Select the command to copy it');
-    window.setTimeout(() => {
-      copyCommandButton.textContent = 'Copy';
-      copyCommandButton.setAttribute('aria-label', 'Copy Git clone command');
-    }, 1800);
-  });
-
   const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
   const getSavedTheme = () => {
     try { return localStorage.getItem(themeKey) || 'system'; }

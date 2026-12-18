@@ -56,7 +56,7 @@
           <a class="text-link" href="#experience">Explore the workspace <span aria-hidden="true">↓</span></a>
         </div>
         <div class="hero-meta" aria-label="Product details">
-          <span>Chrome 116+</span><i aria-hidden="true"></i><span>Local-first</span><i aria-hidden="true"></i><span>Optional Desktop Bridge</span>
+          <span>Chrome 116+</span><i aria-hidden="true"></i><span>Local-first</span><i aria-hidden="true"></i><span>Windows native integration</span>
         </div>
       </div>
 
@@ -154,7 +154,7 @@
           <div class="detail-item"><span>02</span><div><strong>Create ZIP archives</strong><p>Collect selected files and folders into a ZIP archive.</p></div><b class="detail-symbol">ZIP</b></div>
           <div class="detail-item"><span>03</span><div><strong>Extract ZIP archives</strong><p>Extract supported archive contents into the open folder.</p></div><b class="detail-symbol">↳</b></div>
           <div class="detail-item"><span>04</span><div><strong>Drag and drop</strong><p>Drag files to compatible upload fields or drop files into the connected folder.</p></div><b class="detail-symbol">⇄</b></div>
-          <div class="detail-item"><span>05</span><div><strong>Copy to the system clipboard</strong><p>Use the optional Desktop Bridge to paste selected files into your file manager.</p></div><b class="detail-symbol">▢</b></div>
+          <div class="detail-item"><span>05</span><div><strong>Copy to the system clipboard</strong><p>Use the Windows Native Host to copy files through the operating-system clipboard.</p></div><b class="detail-symbol">▢</b></div>
           <div class="detail-item"><span>06</span><div><strong>Choose your view</strong><p>Switch between list and grid layouts, and use System, Light, or Dark themes.</p></div><b class="detail-symbol">◫</b></div>
         </div>
       </div>
@@ -169,10 +169,10 @@
           <a class="text-link" href="https://github.com/darshseraphic/Pocketfile/blob/main/security.md" target="_blank" rel="noopener noreferrer">Read the security notes <span aria-hidden="true">↗</span></a>
         </div>
         <div class="privacy-points">
-          <article class="privacy-point"><span class="privacy-icon">⌖</span><div><h3>You choose the folder.</h3><p>The browser's folder picker asks for access. PocketFiles uses the folder handle you grant and stores it in IndexedDB.</p></div></article>
+          <article class="privacy-point"><span class="privacy-icon">⌖</span><div><h3>You choose the folder.</h3><p>Windows mode opens the native folder picker and confines access to approved roots. Browser mode uses the browser's folder picker.</p></div></article>
           <article class="privacy-point"><span class="privacy-icon">⌁</span><div><h3>No website host permissions.</h3><p>The extension declares storage, sidePanel, and nativeMessaging permissions. It does not request access to the websites you visit.</p></div></article>
           <article class="privacy-point"><span class="privacy-icon">▣</span><div><h3>Local file processing.</h3><p>Favorites, recent items, and preferences use extension-local storage. File operations are handled on your device.</p></div></article>
-          <article class="privacy-point"><span class="privacy-icon">⇧</span><div><h3>Bridge when you need it.</h3><p>The optional Desktop Bridge communicates through Native Messaging and does not use the network.</p></div></article>
+          <article class="privacy-point"><span class="privacy-icon">⇧</span><div><h3>Native when you need it.</h3><p>The Windows Native Host uses Native Messaging for approved local file operations. It makes no network requests at runtime.</p></div></article>
         </div>
       </div>
     </section>
@@ -182,24 +182,23 @@
         <div class="install-copy">
           <div class="section-label"><span class="section-line"></span> 04 / Get started</div>
           <h2 id="install-title">A few steps<br>to your files.</h2>
-          <p>PocketFiles is a Manifest V3 extension for desktop Chromium browsers. The supplied manifest requires Chrome 116 or later. Install the project locally with the browser's Load unpacked option.</p>
-          <div class="install-callout"><span class="callout-icon">i</span><div><strong>Choose the project root.</strong><br>Load the project folder that contains the top-level <code>manifest.json</code>.</div></div>
-          <p class="license-inline">Source and usage are subject to the terms in <strong>LICENSE.txt</strong>. Review the license before modifying or redistributing the project.</p>
-          <a class="button button-secondary repo-button" href="https://github.com/darshseraphic/Pocketfile" target="_blank" rel="noopener noreferrer">Open repository <span aria-hidden="true">↗</span></a>
+          <p>Download the PocketFiles release ZIP, extract it to a stable folder, and run <code>Start.bat</code>. The setup guides the one-time browser approval, detects the extension ID, downloads the prebuilt Windows Native Host, verifies its checksum, and registers it for your account.</p>
+          <div class="install-callout"><span class="callout-icon">i</span><div><strong>One browser confirmation is required.</strong><br>For an unpacked extension, enable Developer mode and select <strong>Load unpacked</strong> once. The setup handles the remaining native-host steps.</div></div>
+          <p class="license-inline">PocketFiles is distributed under the MIT License. You may use, modify, fork, and redistribute it under the terms in <strong>LICENSE.txt</strong>.</p>
+          <a class="button button-primary repo-button" href="https://github.com/darshseraphic/Pocketfile/releases" target="_blank" rel="noopener noreferrer">Download release <span aria-hidden="true">↗</span></a>
         </div>
         <div class="install-steps">
-          <div class="install-step"><span class="step-number">01</span><div><h3>Clone the repository</h3><p>Run this command in Terminal, PowerShell, or your preferred shell.</p><div class="clone-command"><code id="clone-command-text">git clone https://github.com/darshseraphic/Pocketfile.git</code><button class="copy-command" type="button" aria-label="Copy Git clone command">Copy</button></div></div></div>
-          <div class="install-step"><span class="step-number">02</span><div><h3>Open your extensions page</h3><p>Visit <code>chrome://extensions</code> in Chrome or <code>edge://extensions</code> in Edge.</p></div></div>
-          <div class="install-step"><span class="step-number">03</span><div><h3>Enable Developer mode</h3><p>Turn on Developer mode near the top of the extensions page.</p></div></div>
-          <div class="install-step"><span class="step-number">04</span><div><h3>Load PocketFiles</h3><p>Select <strong>Load unpacked</strong>, then choose the cloned PocketFiles folder that contains <code>manifest.json</code>.</p></div></div>
-          <div class="install-step"><span class="step-number">05</span><div><h3>Connect a folder</h3><p>Open PocketFiles from the toolbar, select <strong>Connect folder</strong>, and grant access to the folder you want to use.</p></div></div>
+          <div class="install-step"><span class="step-number">01</span><div><h3>Download and extract</h3><p>Download the `PocketFiles-&lt;version&gt;-Windows.zip` asset from GitHub Releases and extract it to a folder you will keep in place.</p></div></div>
+          <div class="install-step"><span class="step-number">02</span><div><h3>Run Start.bat</h3><p>Choose Chrome or Microsoft Edge. The setup opens the browser's extensions page if PocketFiles is not loaded yet.</p></div></div>
+          <div class="install-step"><span class="step-number">03</span><div><h3>Load the unpacked extension once</h3><p>Enable Developer mode, click <strong>Load unpacked</strong>, and select the extracted project folder containing <code>manifest.json</code>.</p></div></div>
+          <div class="install-step"><span class="step-number">04</span><div><h3>Let setup finish</h3><p>Return to the setup window. It detects the extension ID, downloads and verifies the prebuilt Native Host, then registers it. No .NET SDK or NuGet setup is needed.</p></div></div>
+          <div class="install-step"><span class="step-number">05</span><div><h3>Connect a folder</h3><p>Reload PocketFiles, open it from the browser toolbar, choose <strong>Connect folder</strong>, and select the folder you want to use.</p></div></div>
         </div>
       </div>
-
       <div class="bridge-card">
-        <div class="bridge-mark">OPTIONAL / DESKTOP BRIDGE</div>
-        <div class="bridge-content"><h3>Want to paste files into your desktop?</h3><p>The optional Desktop Bridge enables native file clipboard Copy in Finder, File Explorer, and supported file managers. Browsing, previews, Save, and ZIP actions work without it.</p></div>
-        <a class="text-link" href="https://github.com/darshseraphic/Pocketfile/blob/main/guide.md#install-the-desktop-bridge" target="_blank" rel="noopener noreferrer">Bridge setup guide <span aria-hidden="true">↗</span></a>
+        <div class="bridge-mark">FOR CONTRIBUTORS</div>
+        <div class="bridge-content"><h3>Build and test from source.</h3><p>Contributors need Node.js for JavaScript tests and Windows with the .NET 10 SDK to build the Native Host and run installer integration tests.</p></div>
+        <a class="text-link" href="https://github.com/darshseraphic/Pocketfile/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contribution guide <span aria-hidden="true">↗</span></a>
       </div>
     </section>
 
@@ -210,10 +209,10 @@
           <details><summary>Which browsers does PocketFiles support?</summary><p>PocketFiles is a Manifest V3 extension for desktop Chromium browsers. The supplied manifest specifies Chrome 116 or later. The project guide also includes setup notes for Chrome and Edge.</p></details>
           <details><summary>Does PocketFiles load every indexed file at startup?</summary><p>No. It restores the first 100 entries in the current directory, then fetches additional pages as you scroll. File metadata is fetched only for visible rows. Entire-folder discovery is a separate action.</p></details>
           <details><summary>Does PocketFiles upload or sync my files?</summary><p>The current project processes files locally and does not use a PocketFiles cloud service. Access is limited to folders you choose through the browser's folder picker. Review the security notes for the full data-handling description.</p></details>
-          <details><summary>Do I need the Desktop Bridge?</summary><p>No. The bridge is only needed for the native operating-system file clipboard Copy action. Folder browsing, previews, Save, ZIP creation, and ZIP extraction work without it.</p></details>
+          <details><summary>Do I need the .NET SDK?</summary><p>No. Normal users download a precompiled, self-contained Native Host from the matching GitHub Release. The .NET 10 SDK is only needed for contributors building from source and Windows CI.</p></details>
           <details><summary>Which files can I preview?</summary><p>PocketFiles can preview images, PDFs, and common text-based files. Text-based previews are limited to 2 MB. Other file types can still be saved or dragged to supported destinations.</p></details>
           <details><summary>What ZIP formats are supported?</summary><p>The built-in ZIP reader supports Store and Deflate entries. Encrypted archives and ZIP64 are not supported.</p></details>
-          <details><summary>Does native Copy move or change my original files?</summary><p>No. The Desktop Bridge stages temporary copies in the operating system's PocketFilesClipboard temp folder and places those paths on the native file clipboard. It does not move or modify the originals.</p></details>
+          <details><summary>Does native Copy move or change my original files?</summary><p>No. The Windows Native Host publishes selected approved file paths using the standard Windows file-drop clipboard format (CF_HDROP). Copy does not move or modify the originals.</p></details>
         </div>
       </div>
     </section>
@@ -239,7 +238,7 @@
       <span class="footer-links">
         <a href="https://github.com/darshseraphic/Pocketfile" target="_blank" rel="noopener noreferrer">Repository</a>
         <a href="https://github.com/darshseraphic/Pocketfile/blob/main/guide.md" target="_blank" rel="noopener noreferrer">Setup guide</a>
-        <a href="https://github.com/darshseraphic/Pocketfile/blob/main/contribution.md" target="_blank" rel="noopener noreferrer">Contributing</a>
+        <a href="https://github.com/darshseraphic/Pocketfile/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing</a>
         <a href="https://github.com/darshseraphic/Pocketfile/blob/main/security.md" target="_blank" rel="noopener noreferrer">Security</a>
       </span>
       <span class="footer-attribution">Designed for focused, local work.</span>

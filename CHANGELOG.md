@@ -1,4 +1,51 @@
+## 1.3.1 - 2026-12-19
+
+### Fixed
+- Fix Chrome's `An invalid form control with name='' is not focusable` error in confirmation-only action dialogs.
+- Disable the action-dialog text input whenever a dialog does not require user input, keeping hidden controls out of native form constraint validation.
+- Keep visible input dialogs subject to required-field validation and give the control a stable form name.
+- Reset stale custom validity state whenever the reusable action dialog is opened.
+
+### Release metadata
+- Align the extension, package, visible version badge, installer banner, and acceptance checklist at version 1.3.1.
+- No Native Host or Native Messaging protocol changes; `Start.bat` does not need to rebuild the host for this patch.
+
+## 1.3.0 - 2026-12-19
+
+### Distribution and community
+- Streamline first-run setup through `Start.bat`: browser selection, guided unpacked-extension loading, extension-ID discovery, version-matched prebuilt Native Host download, SHA-256 verification, and per-user registration.
+- Add a Windows GitHub Release workflow that builds the complete versioned PocketFiles project ZIP plus a self-contained Native Host ZIP, with SHA-256 checksums for both, for each matching `v<manifest-version>` tag.
+- Support optional Authenticode signing through protected GitHub Actions PFX secrets; unsigned builds are labeled and require explicit setup confirmation.
+- Replace the restrictive project terms with the MIT License and update contribution guidance to welcome forks, modifications, redistribution, and pull requests.
+
+### Lower-friction Windows setup
+- Replace the extension-ID copy/paste prompt with browser-profile discovery that matches the currently loaded unpacked PocketFiles path.
+- Make `Start.bat` the single setup entry point; it opens the browser extensions page when needed and guides the one-time **Load unpacked** confirmation.
+- Download the version-matched, self-contained Windows Native Host release ZIP and SHA-256 checksum instead of compiling the host on every end-user machine.
+- Verify the downloaded archive checksum before extracting or registering the executable.
+- Add a precompiled-host installation path to `Install-NativeHost.ps1`; keep `-BuildFromSource` for contributors and CI.
+- Add a GitHub tag-release workflow that builds the Windows x64 host, publishes its ZIP and checksum, and supports optional Authenticode signing via repository secrets.
+- Make setup warnings explicit when a release binary is not Authenticode-signed; checksum validation is not described as a code signature.
+- Document the one remaining browser action required for locally distributed unpacked extensions; full consumer one-click installation requires Chrome Web Store distribution or a managed enterprise policy.
+
+### Licensing and community
+- Replace the restrictive proprietary source-available terms with the standard MIT License for PocketFiles project materials.
+- Update `CONTRIBUTING.md` to welcome forks, modifications, redistribution, issues, and pull requests under the MIT License.
+- Update README, user guide, Native Host documentation, security notes, and the project site to reflect the release installer and MIT licensing.
+
+### Release metadata
+- Align the extension, package, side-panel badge, and installer at version 1.3.0.
+- Keep Native Messaging protocol version 2 and the existing native host handshake compatibility unchanged.
+
 ## 1.2.0 - 2026-12-18
+
+### Repository hygiene and validation
+- Remove superseded contribution guidance, internal architecture audit notes, older release checklists, and unused website/host-manifest assets; retain the canonical `CONTRIBUTING.md` and current 1.2.0 Windows acceptance checklist.
+- Add separate JavaScript-only and Windows-native test commands so source-contract tests are not mistaken for a C# build or installer test.
+- Add an isolated installer test mode that compiles/publishes the native host, generates and verifies a manifest, and registers only under a unique per-run `HKCU\Software\PocketFiles\InstallerTests` key.
+- Add a Windows PowerShell integration harness that validates installer syntax, valid/invalid inputs, generated executable/manifest paths, registry registration, and non-interference with the real Chrome registration.
+- Add GitHub Actions jobs for cross-platform JavaScript tests and full Windows/.NET 10 native tests.
+- Update documentation and the static project site to point to the canonical `CONTRIBUTING.md`.
 
 ### Explorer-style full-screen workspace
 - Add an expandable folder tree to the left workspace navigation, rooted at the connected folder.
