@@ -62,6 +62,11 @@ Browser mode searches file and folder names and relative paths; it does not sear
 - Multi-selection and per-item Favorites.
 - Recent and Favorites views in browser folder mode.
 - Light and dark themes, with system appearance as the default.
+- A dedicated full-screen workspace that opens in a focused, app-style window with an expandable folder tree and an Explorer-style Details view showing names, modification date/time, type, and file size.
+
+### Full-screen workspace
+
+Use the expand button beside the theme control to open PocketFiles in a dedicated full-screen Chrome app window. The workspace removes the browser tab strip and address bar, expands the file browser to the available display area, and adds an expandable folder tree under the All files, Recent, and Favorites navigation. Selecting a folder in the tree opens that folder in the main pane; expanding a folder loads only its immediate subfolders, on demand. The default workspace layout is an Explorer-style Details view with Name, Date modified, Type, and Size columns. File sizes are shown for files; folder size is left blank in the Details list, matching Windows Explorer's normal Details behavior rather than recursively scanning each folder just to calculate an aggregate. Switch to grid layout with the layout control when preferred. Use the same top-right control to return to the originating side panel. Full-screen mode is a browser-managed extension window, not a separate installed desktop executable; press `Alt+F4` to close the workspace window if the original browser window is no longer available.
 
 ## How the Windows and browser providers differ
 
@@ -190,6 +195,7 @@ Review [Security and Privacy](security.md) before approving folders or installin
 |---|---|
 | `manifest.json` | Manifest V3 configuration, permissions, side-panel entry point, and minimum browser version. |
 | `sidepanel.html`, `sidepanel.css`, `sidepanel.js` | User interface, interaction handling, provider orchestration, and views. |
+| `display-mode.js`, `workspace-mode.js` | Early workspace-layout selection and safe, one-time full-screen launch-state transfer. |
 | `background.js` | Configures the extension action to open the side panel. |
 | `file-provider.js` | Provider registry and active-provider selection. |
 | `native-bridge.js` | Native Messaging connection, protocol handshake, request correlation, timeout, and cancellation handling. |
@@ -200,7 +206,9 @@ Review [Security and Privacy](security.md) before approving folders or installin
 | `tests/` | Node.js regression tests for browser modules, native request contracts, migrations, installation scripts, selection, and virtualized lists. |
 | `README.md` | Project overview and installation overview. |
 | `guide.md` | User walkthrough, function reference, operation limits, and troubleshooting guide. |
-| `RELEASE-1.0.0-CHECKLIST.md` | Windows acceptance checks required before declaring the release fully verified. |
+| `RELEASE-1.0.0-CHECKLIST.md` | Windows acceptance checks for the original stable-release baseline. |
+| `RELEASE-1.1.0-CHECKLIST.md` | Original full-screen workspace acceptance checks.
+| `RELEASE-1.2.0-CHECKLIST.md` | Folder tree and Explorer-style Details view acceptance checks. |
 | `security.md` | Security model and vulnerability reporting instructions. |
 | `CHANGELOG.md` | Release history. |
 | `LICENSE.txt` | Proprietary source-available license terms. |

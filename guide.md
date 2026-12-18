@@ -116,6 +116,7 @@ The Windows side panel hides the browser-only **Recent**, **Favorites**, and **D
 | Control | What it does |
 |---|---|
 | Connection indicator | Shows whether PocketFiles has an active folder/provider connection. |
+| Full-screen workspace button (beside the theme button) | Opens PocketFiles in a dedicated full-screen app-style window. In that window, the same button returns to the originating browser side panel. |
 | **Connect folder** | Opens the Windows-native folder picker when the host is available. |
 | **Change** | Opens folder selection for a different Windows root or reconnects a folder when permission is needed. |
 | **Use browser picker** | Opens the browser's folder picker directly from the click action. |
@@ -333,9 +334,38 @@ The drop target is for adding external files into the current folder. Dragging a
 
 The theme button switches between light and dark. The default follows the operating system's preferred color scheme. The selected preference is stored locally.
 
+### Full-screen workspace
+
+1. Open PocketFiles in the browser side panel.
+2. Connect a folder if one is not already connected.
+3. Navigate to the folder you want to work in and enter any search text you want to keep.
+4. Click the expand button immediately beside the theme button.
+5. PocketFiles opens a dedicated, full-screen browser app window without the tab strip or address bar. It uses a desktop-style layout with a left navigation rail, a wide search field, and an expanded file list.
+6. The active provider, connected root, current relative folder, search query, and view are carried into the new workspace. The workspace opens in Details/list layout by default; use its layout button to switch to grid view. File access still uses the same Windows Native Host or browser folder provider; the full-screen window does not grant extra filesystem permissions.
+7. Click the top-right return button to reopen PocketFiles in the original browser side panel. After returning, the side panel refreshes its current folder and synchronizes the theme preference.
+
+The full-screen workspace is a Chrome-managed extension window, not a separately installed Windows application. If the original browser window has been closed or the side panel cannot be reopened, the return button exits immersive full screen into a maximized app window; close it with `Alt+F4` when finished. `Escape`/`F11` behavior is controlled by the browser and may exit its fullscreen presentation independently.
+
 The layout button toggles list and grid presentation. It changes presentation only; it does not move or alter files.
 
+#### Explorer-style folder navigation and Details view
+
+In the full-screen workspace, the left navigation rail contains the Library shortcuts (All files, Recent, and Favorites) and a **Folders** tree for the connected folder. The connected folder is the tree root. Use the small arrow beside a folder to expand or collapse it. Expanding a folder loads only that folder's immediate subfolders; PocketFiles does not recursively enumerate the whole tree in advance. If a directory has more entries than one native page, choose **Show more folders…** to continue loading its folder list. Files are shown in the main pane, not as nodes in the folder tree.
+
+Select a folder name in the tree to open it in the main pane. The tree expands the active path as you navigate through the file list, breadcrumbs, or Up button. A folder that cannot be read displays a Retry action. Reparse points (such as junctions and symbolic links) are not followed by the tree.
+
+The default workspace list is the **Details** layout. Its columns are:
+
+- **Name** — file or folder name and icon.
+- **Date modified** — the local date and time reported by the active filesystem provider.
+- **Type** — “File folder” for directories, or the file extension/type for files.
+- **Size** — the size of files, formatted in B, KB, MB, or GB. Folder rows leave Size blank, as Windows Explorer's ordinary Details view does not calculate recursive folder sizes while listing a directory.
+
+Use the layout button in the file toolbar to switch to the tile/grid view. Returning to list layout restores the Details columns. The compact browser side panel keeps its original card-style list and is not changed by this workspace-only presentation.
+
+
 ## 13. Data, storage, and permissions
+
 
 ### Windows native mode
 
@@ -359,6 +389,20 @@ Theme, provider-scoped Favorites, and provider-scoped Recents are kept in browse
 The extension does not declare website host permissions. The native host makes no network requests at runtime. Initial installer builds may access NuGet to restore the native-host dependency.
 
 ## 14. Troubleshooting
+
+### Full-screen workspace
+
+**The full-screen button does nothing or the app window does not open.**
+- Confirm that PocketFiles is loaded as an unpacked Manifest V3 extension in a supported desktop Chrome/Edge version.
+- Reload the extension from `chrome://extensions` (or `edge://extensions`) and try again.
+- Check the extension page's DevTools console for a `chrome.windows.create` error. The full-screen view uses the browser's extension-window API; it does not require rebuilding or reinstalling the C# Native Host.
+
+**The full-screen workspace opens at the connected root instead of the folder I was viewing.**
+- The workspace restores the path only when that relative folder still exists and can be reached through the active provider. If it was moved or removed, PocketFiles safely opens the connected root instead.
+
+**The return button cannot reopen the side panel.**
+- Keep the original Chrome/Edge window open while using the full-screen workspace.
+- If the original window is no longer available, the button leaves the workspace in a maximized app window. Close that window with `Alt+F4`, then reopen PocketFiles from the browser extension action.
 
 ### Installation and connection
 

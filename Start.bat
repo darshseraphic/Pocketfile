@@ -1,14 +1,14 @@
 @echo off
 setlocal EnableExtensions
 chcp 65001 >nul
-title PocketFiles 1.0.0 - Windows Native Setup
+title PocketFiles 1.2.0 - Windows Native Setup
 
 set "PROJECT_ROOT=%~dp0"
 set "INSTALLER=%PROJECT_ROOT%native-host\windows\Install-NativeHost.ps1"
 
 echo.
 echo ==============================================
-echo       POCKETFILES 1.0.0 - WINDOWS SETUP
+echo       POCKETFILES 1.2.0 - WINDOWS SETUP
 echo ==============================================
 echo.
 

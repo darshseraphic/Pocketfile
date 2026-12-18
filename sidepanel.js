@@ -55,6 +55,10 @@ async function scanDirectorySurfaceBatched(...args) {
 import { calculateVirtualWindow, canLoadMoreDirectoryPage, mergeRecordPage, shouldLoadNextPage } from './list-utils.js';
 import { summarizeVisibleSelection, togglePathSelection, updateVisibleSelection } from './selection-utils.js';
 import { fileProviders } from './file-provider.js';
+import { buildWorkspaceWindowUrl, consumeWorkspaceLaunch, normalizeWorkspaceLaunch, workspaceLaunchStorageKey } from './workspace-mode.js';
+
+const isWorkspaceWindow = new URLSearchParams(window.location.search).get('pfDisplay') === 'workspace';
+let workspaceLaunch = null;
 
 (() => {
   const $ = (selector) => document.querySelector(selector);
@@ -127,7 +131,10 @@ import { fileProviders } from './file-provider.js';
     activePreview: null,
     previewUrl: null,
     toastTimer: null,
-    themePreference: 'system'
+    themePreference: 'system',
+    folderTreeNodes: new Map(),
+    folderTreeRequestVersion: 0,
+    folderTreeSyncedPath: null
   };
 
   async function idbGet(key) { return getProviderState(`browser.${key}`); }
@@ -147,6 +154,7 @@ import { fileProviders } from './file-provider.js';
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   };
   const formatDate = (value) => value ? new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
+  const formatDateTime = (value) => value ? new Date(value).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
 
   function toast(message, duration = 2500) {
     const el = $('#toast');
@@ -317,6 +325,147 @@ import { fileProviders } from './file-provider.js';
     if (!['system', 'light', 'dark'].includes(theme)) return;
     applyTheme(theme);
     await chrome.storage.local.set({ theme, themePreferenceVersion: 3 });
+  }
+
+  function updateWorkspaceToggleUI() {
+    const button = $('#workspace-toggle');
+    if (!button) return;
+    if (isWorkspaceWindow) {
+      button.title = 'Return to the PocketFiles side panel';
+      button.setAttribute('aria-label', 'Return to the PocketFiles side panel');
+      button.dataset.mode = 'workspace';
+    } else {
+      button.title = 'Open full-screen workspace';
+      button.setAttribute('aria-label', 'Open PocketFiles in a full-screen workspace');
+      button.dataset.mode = 'panel';
+    }
+  }
+
+  async function openFullWorkspace() {
+    if (!chrome.windows?.create || !chrome.windows?.getCurrent) {
+      toast('Full-screen workspace windows are not available in this browser.');
+      return;
+    }
+    try {
+      const sourceWindow = await chrome.windows.getCurrent();
+      const launchId = crypto.randomUUID();
+      const launchState = normalizeWorkspaceLaunch({
+        provider: state.nativeMode ? 'windows' : 'browser',
+        path: state.currentPath,
+        query: $('#search-input').value.trim(),
+        view: state.view,
+        grid: false
+      }, sourceWindow?.id);
+      const storageKey = workspaceLaunchStorageKey(launchId);
+      await chrome.storage.session.set({ [storageKey]: launchState });
+      const url = buildWorkspaceWindowUrl(
+        chrome.runtime.getURL('sidepanel.html'),
+        launchId,
+        sourceWindow?.id
+      );
+      try {
+        await chrome.windows.create({
+          url,
+          type: 'popup',
+          state: 'fullscreen',
+          focused: true
+        });
+      } catch (error) {
+        await chrome.storage.session.remove(storageKey).catch(() => {});
+        throw error;
+      }
+    } catch (error) {
+      console.error('PocketFiles could not open the full-screen workspace:', error);
+      toast('Could not open the full-screen workspace. Check Chrome window permissions and try again.');
+    }
+  }
+
+  function exitFullWorkspace() {
+    const sourceWindowId = workspaceLaunch?.sourceWindowId;
+    if (!Number.isSafeInteger(sourceWindowId) || sourceWindowId < 0 || !chrome.sidePanel?.open) {
+      void leaveWorkspaceAsMaximizedWindow();
+      return;
+    }
+
+    // Call sidePanel.open synchronously from this click handler so Chrome sees
+    // the required user gesture. Close this workspace only after the panel has
+    // successfully reopened in the original browser window.
+    let openPanelPromise;
+    try {
+      openPanelPromise = chrome.sidePanel.open({ windowId: sourceWindowId });
+    } catch (error) {
+      console.warn('PocketFiles could not reopen the original side panel:', error);
+      void leaveWorkspaceAsMaximizedWindow();
+      return;
+    }
+
+    Promise.resolve(openPanelPromise).then(async () => {
+      await chrome.storage.local.set({ pocketFilesWorkspaceReturnAt: Date.now() });
+      const currentWindow = await chrome.windows.getCurrent();
+      if (Number.isSafeInteger(currentWindow?.id) && currentWindow.id >= 0) {
+        await chrome.windows.remove(currentWindow.id);
+      }
+    }).catch((error) => {
+      console.warn('PocketFiles could not return to the original side panel:', error);
+      toast('The side panel could not be reopened. The full-screen workspace will remain available.');
+    });
+  }
+
+  async function leaveWorkspaceAsMaximizedWindow() {
+    try {
+      const currentWindow = await chrome.windows.getCurrent();
+      if (Number.isSafeInteger(currentWindow?.id) && currentWindow.id >= 0) {
+        await chrome.windows.update(currentWindow.id, { state: 'maximized', focused: true });
+        toast('Full-screen mode exited. Close this window to return to Chrome.');
+      }
+    } catch (error) {
+      console.warn('PocketFiles could not exit full-screen mode:', error);
+      toast('Press Alt+F4 to close the full-screen workspace.');
+    }
+  }
+
+  async function restoreWorkspaceContext(launch) {
+    if (!launch || !state.root) return;
+    state.grid = launch.grid;
+    state.view = state.nativeMode ? 'all' : launch.view;
+    updateTabs();
+
+    if (launch.path.length) {
+      state.currentPath = [...launch.path];
+      try {
+        if (state.nativeMode) {
+          state.current = { name: state.currentPath.at(-1) || state.nativeRoot.name, native: true };
+          await loadCurrentDirectoryPage({ reset: true, quiet: true });
+        } else {
+          await resolveCurrentDirectory();
+          await loadDirectorySurface({ force: true, quiet: true });
+        }
+      } catch (error) {
+        console.warn('PocketFiles could not restore the current workspace folder:', error);
+        state.currentPath = [];
+        if (state.nativeMode) {
+          state.current = { name: state.nativeRoot.name, native: true };
+          await loadCurrentDirectoryPage({ reset: true, quiet: true }).catch(() => {});
+        } else {
+          state.current = state.root;
+          await loadDirectorySurface({ force: true, quiet: true }).catch(() => {});
+        }
+        toast('The previous folder was unavailable. Opened the connected root instead.');
+      }
+    }
+
+    if (!state.nativeMode && (state.view === 'recent' || state.view === 'favorites')) {
+      await loadSpecialViewRecords().catch((error) => console.warn('Could not restore the selected file view:', error));
+    }
+
+    if (launch.query) {
+      $('#search-input').value = launch.query;
+      queueSearch(launch.query);
+    } else {
+      $('#search-input').value = '';
+      queueSearch('');
+      render();
+    }
   }
 
   async function loadPreferences() {
@@ -522,6 +671,7 @@ import { fileProviders } from './file-provider.js';
       state.current = handle;
       state.currentPath = [];
       state.selected.clear();
+      resetFolderTree();
       if (!sameRoot) {
         $('#cancel-scan-button').hidden = true;
         $('#cancel-scan-button').disabled = false;
@@ -591,6 +741,7 @@ import { fileProviders } from './file-provider.js';
     state.root = { id: nativeRoot.id, name: nativeRoot.name, path: nativeRoot.path, native: true };
     state.current = { name: nativeRoot.name, path: nativeRoot.path, native: true };
     state.currentPath = [];
+    resetFolderTree();
     state.permissionGranted = true;
     state.selected.clear();
     state.records = [];
@@ -677,6 +828,7 @@ import { fileProviders } from './file-provider.js';
       // checks permission. A permission prompt must never hide the cached index.
       state.root = handle;
       state.current = handle;
+      resetFolderTree();
       setBrowserPickerFallback(false);
       state.currentPath = [];
       state.permissionGranted = false;
@@ -704,6 +856,7 @@ import { fileProviders } from './file-provider.js';
 
     state.permissionGranted = true;
     setConnected(true, handle.name);
+    if (isWorkspaceWindow) void syncFolderTreeToCurrentPath();
     setScan(true, `Connected to ${handle.name}. Preparing your files…`);
     try { await resolveCurrentDirectory(); }
     catch (_) { state.currentPath = []; state.current = handle; }
@@ -1854,6 +2007,7 @@ import { fileProviders } from './file-provider.js';
       state.view = 'all';
       updateTabs();
       await loadCurrentDirectoryPage({ reset: true, quiet: true });
+      await syncFolderTreeToCurrentPath();
       render();
       return;
     }
@@ -1873,6 +2027,7 @@ import { fileProviders } from './file-provider.js';
       // the full path from the root can fail for stale ancestor entries even
       // though the selected row already carries the correct handle.
       await loadDirectorySurface();
+      await syncFolderTreeToCurrentPath();
     } catch (directError) {
       console.warn(`PocketFiles could not open ${record.path} through its cached handle:`, describeError(directError));
       try {
@@ -1880,6 +2035,7 @@ import { fileProviders } from './file-provider.js';
         // replaced. Retry by looking up the path afresh from the selected root.
         await resolveCurrentDirectory({ useCachedHandles: false });
         await loadDirectorySurface({ force: true });
+        await syncFolderTreeToCurrentPath();
       } catch (fallbackError) {
         state.currentPath = previousPath;
         state.current = previousHandle;
@@ -1922,6 +2078,236 @@ import { fileProviders } from './file-provider.js';
     $('#refresh-button').disabled = !state.root;
   }
 
+  function createFolderTreeNode(path, name, extra = {}) {
+    return {
+      path,
+      name,
+      children: [],
+      expanded: path === '',
+      loaded: false,
+      loading: false,
+      hasMore: false,
+      cursor: null,
+      error: null,
+      isReparsePoint: Boolean(extra.isReparsePoint)
+    };
+  }
+
+  function resetFolderTree() {
+    state.folderTreeRequestVersion++;
+    for (const node of state.folderTreeNodes.values()) {
+      if (node.cursor && fileProviders.windows.connected) void fileProviders.windows.closeDirectoryCursor(node.cursor);
+    }
+    state.folderTreeNodes.clear();
+    state.folderTreeSyncedPath = null;
+    if (state.root) {
+      state.folderTreeNodes.set('', createFolderTreeNode('', state.root.name || 'Connected folder'));
+    }
+    renderFolderTree();
+    if (isWorkspaceWindow && state.root && ((state.nativeMode && state.nativeRoot) || (!state.nativeMode && state.permissionGranted))) {
+      void loadFolderTreeChildren('', { quiet: true });
+    }
+  }
+
+  function renderFolderTreeNode(path, depth = 0) {
+    const node = state.folderTreeNodes.get(path);
+    if (!node) return '';
+    const selected = state.currentPath.join('/') === path && state.view === 'all' && !$('#search-input').value.trim();
+    const canExpand = node.loading || node.error || node.hasMore || !node.loaded || node.children.length > 0;
+    const toggle = canExpand
+      ? `<button class="folder-tree-toggle ${node.expanded ? 'is-expanded' : ''}" type="button" data-tree-toggle="${escapeHTML(path)}" aria-label="${node.expanded ? 'Collapse' : 'Expand'} ${escapeHTML(node.name)}" aria-expanded="${node.expanded}"><span aria-hidden="true">${node.expanded ? '▾' : '▸'}</span></button>`
+      : '<span class="folder-tree-toggle-spacer" aria-hidden="true"></span>';
+    const row = `<div class="folder-tree-row ${selected ? 'selected' : ''}" style="--tree-depth:${depth}">
+      ${toggle}
+      <button class="folder-tree-select" type="button" data-tree-select="${escapeHTML(path)}" ${selected ? 'aria-current="location"' : ''} title="${escapeHTML(node.name)}">
+        <span class="folder-tree-icon">${folderSvg()}</span><span class="folder-tree-name">${escapeHTML(node.name)}</span>
+      </button>
+    </div>`;
+    if (!node.expanded) return `<div class="folder-tree-node" role="treeitem" aria-expanded="false">${row}</div>`;
+    const children = node.children
+      .map((childPath) => state.folderTreeNodes.get(childPath))
+      .filter(Boolean)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    let childMarkup = children.map((child) => renderFolderTreeNode(child.path, depth + 1)).join('');
+    if (node.loading) childMarkup += `<div class="folder-tree-status" role="status" style="--tree-depth:${depth + 1}">Loading folders…</div>`;
+    if (node.error) childMarkup += `<button class="folder-tree-status folder-tree-retry" type="button" data-tree-retry="${escapeHTML(path)}" style="--tree-depth:${depth + 1}">Couldn't read folders · Retry</button>`;
+    if (node.hasMore && !node.loading) childMarkup += `<button class="folder-tree-more" type="button" data-tree-more="${escapeHTML(path)}" style="--tree-depth:${depth + 1}">Show more folders…</button>`;
+    if (node.loaded && children.length === 0 && !node.loading && !node.error) childMarkup += `<div class="folder-tree-status" style="--tree-depth:${depth + 1}">No subfolders</div>`;
+    return `<div class="folder-tree-node" role="treeitem" aria-expanded="true">${row}<div class="folder-tree-children" role="group">${childMarkup}</div></div>`;
+  }
+
+  function renderFolderTree() {
+    const section = $('#folder-tree-section');
+    const container = $('#folder-tree');
+    if (!section || !container) return;
+    const visible = isWorkspaceWindow && Boolean(state.root);
+    section.hidden = !visible;
+    if (!visible) return;
+    if (!state.folderTreeNodes.has('')) {
+      state.folderTreeNodes.set('', createFolderTreeNode('', state.root.name || 'Connected folder'));
+    }
+    container.innerHTML = renderFolderTreeNode('');
+  }
+
+  async function getBrowserDirectoryHandle(relativePath) {
+    let directory = state.root;
+    for (const segment of relativePath.split('/').filter(Boolean)) {
+      directory = await directory.getDirectoryHandle(segment);
+    }
+    return directory;
+  }
+
+  async function loadFolderTreeChildren(path, { append = false, quiet = false } = {}) {
+    const node = state.folderTreeNodes.get(path);
+    if (!node || node.loading || !state.root) return;
+    const version = state.folderTreeRequestVersion;
+    node.loading = true;
+    node.error = null;
+    renderFolderTree();
+    try {
+      let folderEntries = [];
+      let hasMore = false;
+      let nextCursor = null;
+      if (state.nativeMode) {
+        const page = await fileProviders.windows.listDirectory(state.rootId, path, {
+          limit: 250,
+          cursor: append ? node.cursor : null
+        });
+        folderEntries = page.records.filter((record) => record.kind === 'directory' && !record.isReparsePoint);
+        hasMore = page.hasMore;
+        nextCursor = page.nextCursor;
+      } else {
+        if (!state.permissionGranted) throw new Error('Reconnect the browser folder to view its folder tree.');
+        const directory = await getBrowserDirectoryHandle(path);
+        for await (const [name, handle] of directory.entries()) {
+          if (handle?.kind === 'directory') {
+            folderEntries.push({ name, path: path ? `${path}/${name}` : name, kind: 'directory', isReparsePoint: false });
+          }
+        }
+      }
+      if (version !== state.folderTreeRequestVersion || !state.root || !state.folderTreeNodes.has(path)) {
+        if (nextCursor && state.nativeMode) void fileProviders.windows.closeDirectoryCursor(nextCursor);
+        return;
+      }
+      if (!append) node.children = [];
+      for (const entry of folderEntries) {
+        const childPath = entry.path;
+        let child = state.folderTreeNodes.get(childPath);
+        if (!child) {
+          child = createFolderTreeNode(childPath, entry.name, entry);
+          state.folderTreeNodes.set(childPath, child);
+        } else {
+          child.name = entry.name;
+          child.isReparsePoint = Boolean(entry.isReparsePoint);
+        }
+        if (!node.children.includes(childPath)) node.children.push(childPath);
+      }
+      if (node.cursor && state.nativeMode && node.cursor !== nextCursor && !append) {
+        void fileProviders.windows.closeDirectoryCursor(node.cursor);
+      }
+      node.cursor = nextCursor;
+      node.hasMore = hasMore;
+      node.loaded = true;
+      node.error = null;
+    } catch (error) {
+      if (version === state.folderTreeRequestVersion) {
+        node.error = error?.message || 'Folder listing failed.';
+        if (!quiet) toast(`Could not load the folder tree: ${node.error}`);
+      }
+    } finally {
+      if (version === state.folderTreeRequestVersion) {
+        node.loading = false;
+        renderFolderTree();
+      }
+    }
+  }
+
+  async function syncFolderTreeToCurrentPath() {
+    if (!isWorkspaceWindow || !state.root) return;
+    if (!state.folderTreeNodes.has('')) resetFolderTree();
+    const rootNode = state.folderTreeNodes.get('');
+    if (rootNode?.loading) {
+      while (rootNode.loading) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    if (rootNode && !rootNode.loaded && (state.nativeMode || state.permissionGranted)) {
+      await loadFolderTreeChildren('', { quiet: true });
+    }
+
+    let parentPath = '';
+    for (const segment of state.currentPath) {
+      const parent = state.folderTreeNodes.get(parentPath);
+      if (!parent) break;
+      parent.expanded = true;
+      if (parent.loading) {
+        while (parent.loading) await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      if (!parent.loaded && (state.nativeMode || state.permissionGranted)) {
+        await loadFolderTreeChildren(parentPath, { quiet: true });
+      }
+      const childPath = parentPath ? `${parentPath}/${segment}` : segment;
+      if (!state.folderTreeNodes.has(childPath)) {
+        state.folderTreeNodes.set(childPath, createFolderTreeNode(childPath, segment));
+      }
+      if (!parent.children.includes(childPath)) parent.children.push(childPath);
+      parentPath = childPath;
+      const child = state.folderTreeNodes.get(childPath);
+      if (child) child.expanded = true;
+    }
+    state.folderTreeSyncedPath = state.currentPath.join('/');
+    renderFolderTree();
+  }
+
+  async function navigateToFolderTreePath(path) {
+    const safePath = String(path || '').split('/').filter((part) => part && part !== '.' && part !== '..');
+    state.currentPath = safePath;
+    state.selected.clear();
+    state.view = 'all';
+    $('#search-input').value = '';
+    queueSearch('');
+    updateTabs();
+    try {
+      if (state.nativeMode) {
+        await loadCurrentDirectoryPage({ reset: true, quiet: true });
+      } else {
+        await resolveCurrentDirectory();
+        await loadDirectorySurface({ force: true });
+      }
+      await syncFolderTreeToCurrentPath();
+      render();
+    } catch (error) {
+      toast(error?.message || 'Could not open this folder.');
+    }
+  }
+
+  function handleFolderTreeClick(event) {
+    const toggle = event.target.closest?.('[data-tree-toggle]');
+    const select = event.target.closest?.('[data-tree-select]');
+    const more = event.target.closest?.('[data-tree-more]');
+    const retry = event.target.closest?.('[data-tree-retry]');
+    if (toggle) {
+      const path = toggle.dataset.treeToggle;
+      const node = state.folderTreeNodes.get(path);
+      if (!node) return;
+      node.expanded = !node.expanded;
+      if (node.expanded && !node.loaded && !node.loading) void loadFolderTreeChildren(path);
+      renderFolderTree();
+      return;
+    }
+    if (select) {
+      void navigateToFolderTreePath(select.dataset.treeSelect || '');
+      return;
+    }
+    if (more) {
+      const path = more.dataset.treeMore;
+      void loadFolderTreeChildren(path, { append: true });
+      return;
+    }
+    if (retry) {
+      const path = retry.dataset.treeRetry;
+      void loadFolderTreeChildren(path, { append: Boolean(state.folderTreeNodes.get(path)?.cursor) });
+    }
+  }
+
   function getVisibleRecords() {
     const query = $('#search-input').value.trim();
     if (query) return state.searchResultQuery === query ? state.searchResults.slice() : [];
@@ -1951,7 +2337,7 @@ import { fileProviders } from './file-provider.js';
 
     const grid = state.grid;
     const columns = grid ? getGridColumnCount(list) : 1;
-    const itemHeight = grid ? 116 : 52;
+    const itemHeight = grid ? 116 : (isWorkspaceWindow ? 42 : 52);
     const rowGap = grid ? 7 : 0;
     const window = calculateVirtualWindow({
       count: records.length,
@@ -1992,12 +2378,20 @@ import { fileProviders } from './file-provider.js';
   }
 
   function render() {
-    if (!state.root) return;
+    if (!state.root) { renderFolderTree(); return; }
     renderBreadcrumbs();
+    renderFolderTree();
+    if (isWorkspaceWindow && state.folderTreeSyncedPath !== state.currentPath.join('/')) {
+      void syncFolderTreeToCurrentPath();
+    }
     const query = $('#search-input').value.trim();
     const records = getVisibleRecords();
     const list = $('#file-list');
-    const renderContext = `${state.rootId || ''}|${state.view}|${state.currentPath.join('/')}|${query}|${state.grid ? 'grid' : 'list'}`;
+    const detailsMode = isWorkspaceWindow && !state.grid && state.view === 'all';
+    list.classList.toggle('details-list-mode', detailsMode);
+    $('#details-header').hidden = !detailsMode;
+    $('#details-header').setAttribute('aria-hidden', String(!detailsMode));
+    const renderContext = `${state.rootId || ''}|${state.view}|${state.currentPath.join('/')}|${query}|${state.grid ? 'grid' : 'list'}|${detailsMode ? 'details' : 'cards'}`;
     if (state.lastRenderContext !== renderContext) {
       list.scrollTop = 0;
       state.lastRenderContext = renderContext;
@@ -2078,7 +2472,7 @@ import { fileProviders } from './file-provider.js';
     const ext = extOf(record.name);
     const favorite = state.favorites.has(record.path);
     const selected = state.selected.has(record.path);
-    const sizeText = isFolder ? 'Folder' : (record.size == null ? (record.metadataCheckedAt ? '—' : 'Loading…') : formatSize(record.size));
+    const sizeText = isFolder ? '' : (record.size == null ? (record.metadataCheckedAt ? '—' : 'Loading…') : formatSize(record.size));
     const metaText = isFolder ? 'Folder' : `${sizeText} · ${formatDate(record.modified)}`;
     const positionStyle = grid
       ? `grid-row:${Math.floor(absoluteIndex / columns) + 1};grid-column:${(absoluteIndex % columns) + 1}`
@@ -2087,6 +2481,22 @@ import { fileProviders } from './file-provider.js';
     const openLabel = selectionActive
       ? `${selected ? 'Deselect' : 'Select'} ${isFolder ? 'folder' : 'file'} ${record.name}`
       : `${isFolder ? 'Open folder' : 'Preview file'} ${record.name}`;
+    if (isWorkspaceWindow && !grid && state.view === 'all') {
+      const typeText = isFolder ? 'File folder' : (ext ? `${ext.toUpperCase()} file` : 'File');
+      return `<article class="file-row details-row ${selected ? 'selected' : ''}" role="listitem" aria-setsize="${totalCount}" aria-posinset="${absoluteIndex + 1}" data-path="${escapeHTML(record.path)}" style="${positionStyle}" draggable="${!isFolder && !selectionActive}">
+        <div class="details-name-cell">
+          <input class="file-select" type="checkbox" aria-label="Select ${escapeHTML(record.name)}" ${selected ? 'checked' : ''}>
+          <button class="file-open" type="button" aria-label="${escapeHTML(openLabel)}">
+            <span class="file-icon ${isFolder ? 'folder' : ''}">${fileSvg(ext, isFolder)}</span>
+            <span class="file-info"><span class="file-name">${escapeHTML(record.name)}</span></span>
+          </button>
+        </div>
+        <span class="details-cell details-date" title="${escapeHTML(record.modified ? new Date(record.modified).toLocaleString() : 'Date unavailable')}">${escapeHTML(formatDateTime(record.modified))}</span>
+        <span class="details-cell details-type">${escapeHTML(typeText)}</span>
+        <span class="details-cell details-size">${escapeHTML(sizeText)}</span>
+        <span class="row-actions details-row-actions"><button class="row-action favorite-button ${favorite ? 'is-favorite' : ''}" type="button" aria-label="${favorite ? 'Remove from' : 'Add to'} favorites" title="${favorite ? 'Remove favorite' : 'Add favorite'}"><svg viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg></button></span>
+      </article>`;
+    }
     return `<article class="file-row ${selected ? 'selected' : ''}" role="listitem" aria-setsize="${totalCount}" aria-posinset="${absoluteIndex + 1}" data-path="${escapeHTML(record.path)}" style="${positionStyle}" draggable="${!isFolder && !selectionActive}">
       <input class="file-select" type="checkbox" aria-label="Select ${escapeHTML(record.name)}" ${selected ? 'checked' : ''}>
       <button class="file-open" type="button" aria-label="${escapeHTML(openLabel)}">
@@ -2229,6 +2639,7 @@ import { fileProviders } from './file-provider.js';
         await resolveCurrentDirectory();
         await loadDirectorySurface();
       }
+      await syncFolderTreeToCurrentPath();
       render();
     })();
   }
@@ -3236,6 +3647,19 @@ import { fileProviders } from './file-provider.js';
       const nextTheme = effectiveTheme() === 'dark' ? 'light' : 'dark';
       setTheme(nextTheme);
     });
+    updateWorkspaceToggleUI();
+    $('#workspace-toggle').addEventListener('click', () => {
+      if (isWorkspaceWindow) exitFullWorkspace();
+      else void openFullWorkspace();
+    });
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'local') return;
+      if (changes.theme && ['system', 'light', 'dark'].includes(changes.theme.newValue)) {
+        applyTheme(changes.theme.newValue);
+      }
+      if (isWorkspaceWindow || !changes.pocketFilesWorkspaceReturnAt || !state.root) return;
+      void refreshIndex().catch((error) => console.warn('PocketFiles could not refresh after the full-screen workspace closed:', error));
+    });
     window.addEventListener('resize', updateTabs);
     const fileList = $('#file-list');
     let fileListScrollFrame = 0;
@@ -3290,6 +3714,7 @@ import { fileProviders } from './file-provider.js';
         render();
       }
     });
+    $('#folder-tree')?.addEventListener('click', handleFolderTreeClick);
     document.querySelectorAll('.view-tab').forEach((button) => button.addEventListener('click', () => {
       state.view = button.dataset.view;
       state.selected.clear();
@@ -3303,6 +3728,7 @@ import { fileProviders } from './file-provider.js';
       state.currentPath.pop(); state.selected.clear(); $('#search-input').value = ''; queueSearch('');
       if (state.nativeMode) await loadCurrentDirectoryPage({ reset: true, quiet: true });
       else { await resolveCurrentDirectory(); await loadDirectorySurface(); }
+      await syncFolderTreeToCurrentPath();
       render();
     });
     $('#refresh-button').addEventListener('click', refreshIndex);
@@ -3355,16 +3781,31 @@ import { fileProviders } from './file-provider.js';
   }
 
   async function init() {
+    if (isWorkspaceWindow) {
+      workspaceLaunch = await consumeWorkspaceLaunch(window.location.search, chrome.storage.session);
+    }
     bindEvents();
     updateTabs();
     await loadPreferences();
-    const nativeAvailable = await initializeNativeProvider();
-    // If the Windows host is available, remain on the native-first landing
-    // screen. Do not load the browser database/indexer just to restore an old
-    // browser root; users can explicitly select the separate browser picker.
-    if (!nativeAvailable && !state.nativeMode) await restoreFolder();
+
+    let nativeAvailable = false;
+    if (workspaceLaunch?.provider === 'browser') {
+      // A full-screen launch must keep the provider selected in the side panel;
+      // do not silently switch back to Windows just because the host is present.
+      fileProviders.useBrowser();
+      await restoreFolder();
+    } else {
+      nativeAvailable = await initializeNativeProvider();
+      // If the Windows host is available, remain on the native-first landing
+      // screen. Do not load the browser database/indexer just to restore an old
+      // browser root; users can explicitly select the separate browser picker.
+      if (!nativeAvailable && !state.nativeMode && !workspaceLaunch) await restoreFolder();
+    }
+
     if (!state.root) setConnected(nativeAvailable, nativeAvailable ? 'Windows ready' : 'Not connected');
     if (!state.nativeMode) setNativeModeUI(false);
+    if (workspaceLaunch) await restoreWorkspaceContext(workspaceLaunch);
+    if (isWorkspaceWindow) document.querySelector('h1').textContent = 'Your files';
   }
 
   init().catch((error) => { console.error(error); toast('PocketFiles could not start.'); });

@@ -1,3 +1,38 @@
+## 1.2.0 - 2026-12-18
+
+### Explorer-style full-screen workspace
+- Add an expandable folder tree to the left workspace navigation, rooted at the connected folder.
+- Load immediate subfolders on demand through the active provider; Windows mode uses paged native directory listings and does not recursively index the tree.
+- Add expand/collapse, folder selection, active-path synchronization, retry handling, and “Show more folders…” paging for large directories.
+- Add an Explorer-style Details header and row layout with Name, Date modified (local date and time), Type, and Size columns.
+- Make Details view the default when opening the full-screen workspace; keep grid view available through the existing layout control.
+- Keep the compact side-panel presentation unchanged.
+- Show file sizes in the Size column; folder aggregate sizes are not calculated during ordinary browsing, matching Windows Explorer's standard Details view and avoiding recursive work on every folder row.
+
+### Compatibility and performance
+- Use the existing provider APIs and cursor-based directory listing; no Native Messaging protocol change or native-host rebuild is required.
+- Keep folder-tree expansion lazy and scoped to immediate children.
+- Do not follow reparse points while building the Windows folder tree.
+- Preserve existing provider, search, selection, and file-operation workflows.
+
+## 1.1.0 - 2026-12-18
+
+### Full-screen workspace
+- Add a dedicated full-screen workspace button beside the theme control in the side panel.
+- Open PocketFiles in a focused, borderless Chrome popup window using the browser window API's `fullscreen` state, removing the tab strip and address bar while retaining a native desktop window experience.
+- Use a responsive desktop layout in the full-screen workspace, with a left navigation rail for All files, Recent, and Favorites, a wide search area, and an expanded file browser.
+- Preserve the active provider, connected folder, current relative directory, search query, view, and list/grid layout when opening the full-screen workspace.
+- Add a return action that reopens PocketFiles in the originating browser side panel and then closes the full-screen workspace window.
+- Fall back to a maximized app window if the originating side panel cannot be reopened.
+- Keep the existing compact side-panel layout unchanged.
+
+### Compatibility and permissions
+- Use the Chrome `windows` API to create and manage the app window; no additional host protocol or native-host rebuild is required.
+- Keep Native Messaging protocol version 2 and the Windows Native Host implementation unchanged.
+
+### Tests
+- Add coverage for workspace launch-state validation, URL construction, full-screen UI state, return-to-panel behavior, and release metadata.
+
 ## 1.0.0 - 2026-12-16
 
 ### Stable release baseline

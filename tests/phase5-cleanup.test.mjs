@@ -29,8 +29,8 @@ test('browser indexing modules are dynamically imported rather than statically l
 
 test('native-first startup does not restore the browser handle when Windows host is available', () => {
   const init = section('  async function init() {', '\n  init().catch');
-  assert.match(init, /const nativeAvailable = await initializeNativeProvider\(\)/);
-  assert.match(init, /if \(!nativeAvailable && !state\.nativeMode\) await restoreFolder\(\)/);
+  assert.match(init, /nativeAvailable = await initializeNativeProvider\(\)/);
+  assert.match(init, /if \(!nativeAvailable && !state\.nativeMode && !workspaceLaunch\) await restoreFolder\(\)/);
 });
 
 test('browser catalogue/index entry points have a hard native-mode guard', () => {
@@ -93,9 +93,9 @@ test('database migration is non-destructive and records remain browser-scoped', 
   assert.match(db, /export async function setProviderState\(/);
 });
 
-test('native host and extension metadata are aligned at 1.0.0', () => {
-  assert.equal(manifest.version, '1.0.0');
-  assert.equal(packageJson.version, '1.0.0');
+test('extension release metadata advances while the unchanged native host stays at 1.0.0', () => {
+  assert.equal(manifest.version, '1.2.0');
+  assert.equal(packageJson.version, '1.2.0');
   assert.match(hostOperations, /hostVersion = "1\.0\.0"/);
 });
 

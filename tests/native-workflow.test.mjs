@@ -127,9 +127,9 @@ test('Native UI wires Open, Properties, Rename, Move, Delete, New Folder, and dr
   assert.match(cssSource, /\.action-dialog-field/);
 });
 
-test('Extension metadata identifies the 1.0.0 stable release', () => {
+test('Extension metadata identifies the 1.2.0 Explorer workspace release', () => {
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.version, '1.0.0');
+  assert.equal(manifest.version, '1.2.0');
 });
 
 

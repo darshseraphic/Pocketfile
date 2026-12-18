@@ -18,11 +18,11 @@ const [manifestText, packageText, html, startBat, hostOperations, readme, guide,
 const manifest = JSON.parse(manifestText);
 const packageJson = JSON.parse(packageText);
 
-test('1.0.0 release metadata is aligned across extension, UI, installer, and native host', () => {
-  assert.equal(manifest.version, '1.0.0');
-  assert.equal(packageJson.version, '1.0.0');
-  assert.match(html, /class="version-pill">1\.0\.0</);
-  assert.match(startBat, /POCKETFILES 1\.0\.0 - WINDOWS SETUP/);
+test('1.2.0 extension metadata is aligned while the unchanged native host remains compatible', () => {
+  assert.equal(manifest.version, '1.2.0');
+  assert.equal(packageJson.version, '1.2.0');
+  assert.match(html, /class="version-pill">1\.2\.0</);
+  assert.match(startBat, /POCKETFILES 1\.2\.0 - WINDOWS SETUP/);
   assert.match(hostOperations, /hostVersion = "1\.0\.0"/);
   assert.match(hostOperations, /protocolVersion = ProtocolVersion/);
   assert.match(hostOperations, /ProtocolVersion = 2/);

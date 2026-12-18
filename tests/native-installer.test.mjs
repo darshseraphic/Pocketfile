@@ -36,9 +36,9 @@ test('Start.bat continues to collect the extension ID and invoke the native inst
   assert.match(startBat, /ExecutionPolicy Bypass/);
 });
 
-test('extension and package metadata are aligned at 1.0.0', () => {
-  assert.equal(manifest.version, '1.0.0');
-  assert.equal(packageJson.version, '1.0.0');
+test('extension and package metadata are aligned at 1.2.0', () => {
+  assert.equal(manifest.version, '1.2.0');
+  assert.equal(packageJson.version, '1.2.0');
 });
 
 
