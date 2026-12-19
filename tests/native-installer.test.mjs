@@ -31,20 +31,21 @@ test('installer protects active releases during old-version cleanup', () => {
   assert.match(installer, /Skipped old-release cleanup because a running native host could not be inspected/);
 });
 
-test('Start.bat delegates one-command setup without asking users to copy the extension ID', () => {
-  assert.doesNotMatch(startBat, /EXTENSION_ID=/i);
+test('Start.bat delegates the guided verbose setup and passes the selected browser', () => {
   assert.match(startBat, /Setup-PocketFiles\.ps1/);
   assert.match(startBat, /ExecutionPolicy Bypass/);
+  assert.match(startBat, /-Verbose/);
+  assert.match(startBat, /The browser will NOT be opened automatically/i);
 });
 
-test('extension and package metadata are aligned at 1.3.1', () => {
-  assert.equal(manifest.version, '1.3.1');
-  assert.equal(packageJson.version, '1.3.1');
+test('extension and package metadata are aligned at 1.4.5', () => {
+  assert.equal(manifest.version, '1.4.5');
+  assert.equal(packageJson.version, '1.4.5');
 });
 
 
 test('Start.bat offers browser selection and calls the automated setup script', () => {
-  assert.match(startBat, /Select your browser:/);
+  assert.match(startBat, /Select the browser where you want to load PocketFiles:/);
   assert.match(startBat, /Google Chrome/);
   assert.match(startBat, /Microsoft Edge/);
   assert.match(startBat, /Setup-PocketFiles\.ps1/);
@@ -72,11 +73,34 @@ test('native installer accepts a prebuilt executable without requiring the SDK',
 });
 
 
-test('setup auto-detects the loaded extension ID from the browser profile', () => {
-  assert.match(setupScript, /Find-PocketFilesExtensionId/);
+test('setup asks for Developer mode and Load unpacked confirmation without launching the browser', () => {
+  assert.match(setupScript, /Have you enabled Developer mode/);
+  assert.match(setupScript, /Have you extracted\/unpacked the complete PocketFiles ZIP/);
+  assert.match(setupScript, /Click Load unpacked/);
+  assert.match(setupScript, /Select this exact folder/);
+  assert.match(setupScript, /will NOT open a browser window automatically/i);
+  assert.doesNotMatch(setupScript, /Start-Process -FilePath \$browserConfig\.Executable/);
+});
+
+test('setup manually accepts and verifies the entered extension ID against the exact loaded folder', () => {
+  assert.match(setupScript, /Find-PocketFilesExtensionIds/);
   assert.match(setupScript, /extensions\.settings/);
-  assert.match(setupScript, /Press Enter after PocketFiles appears/);
-  assert.match(setupScript, /Enter the PocketFiles extension ID shown on the browser extensions page/);
+  assert.match(setupScript, /@\('Preferences', 'Secure Preferences'\)/);
+  assert.match(setupScript, /modifying either file/);
+  assert.match(setupScript, /PocketFiles Extension ID/);
+  assert.match(setupScript, /CORRECT ID/);
+  assert.match(setupScript, /WRONG ID/);
+  assert.match(setupScript, /does not match PocketFiles loaded from the selected folder/);
+  assert.match(setupScript, /AUTOMATIC PROFILE CHECK UNAVAILABLE/);
+  assert.match(setupScript, /manually confirmed ID/);
+});
+
+test('setup performs verbose prerequisite checks and does not require the .NET SDK for users', () => {
+  assert.match(startBat, /-Verbose/);
+  assert.match(setupScript, /Test-SetupDependencies/);
+  assert.match(setupScript, /TLS 1\.2/);
+  assert.match(setupScript, /No \.NET SDK, \.NET runtime, Node\.js, Git, or NuGet setup is required/);
+  assert.match(setupScript, /winget install/);
 });
 
 test('setup fetches the matching prebuilt release and verifies its checksum', () => {

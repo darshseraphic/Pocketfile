@@ -2,9 +2,9 @@
   "manifest_version": 3,
   "name": "PocketFiles \u2014 Local File Hub",
   "short_name": "PocketFiles",
-  "version": "1.3.1",
+  "version": "1.4.5",
   "description": "Browse local folders through Windows integration or the browser file system.",
-  "minimum_chrome_version": "116",
+  "minimum_chrome_version": "141",
   "permissions": [
     "storage",
     "sidePanel",

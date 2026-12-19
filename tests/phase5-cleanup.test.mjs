@@ -94,8 +94,8 @@ test('database migration is non-destructive and records remain browser-scoped', 
 });
 
 test('extension release metadata advances while the unchanged native host stays at 1.0.0', () => {
-  assert.equal(manifest.version, '1.3.1');
-  assert.equal(packageJson.version, '1.3.1');
+  assert.equal(manifest.version, '1.4.5');
+  assert.equal(packageJson.version, '1.4.5');
   assert.match(hostOperations, /hostVersion = "1\.0\.0"/);
 });
 

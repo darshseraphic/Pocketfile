@@ -138,9 +138,9 @@ test('Action dialog disables its hidden input in confirmation-only mode', () => 
   assert.match(panelSource, /inputElement\.setCustomValidity\(''\);/);
 });
 
-test('Extension metadata identifies the 1.3.1 form-validation hotfix', () => {
+test('Extension metadata identifies the 1.4.5 Explorer workspace', () => {
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.version, '1.3.1');
+  assert.equal(manifest.version, '1.4.5');
 });
 
 

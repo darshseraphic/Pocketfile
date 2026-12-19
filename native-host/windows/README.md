@@ -10,16 +10,18 @@ The Windows native host connects PocketFiles to the local Windows filesystem and
 
 Normal users do not need the .NET SDK, NuGet, Git, or Node.js. The host is published as a self-contained Windows x64 executable by the release workflow.
 
-## One-step setup with Start.bat
+## Guided setup with Start.bat
 
 1. Extract the PocketFiles release ZIP to a stable folder.
 2. Double-click `Start.bat` and select Chrome or Edge.
-3. On first setup, enable Developer mode on the browser extensions page, click **Load unpacked**, and select the PocketFiles project folder.
-4. Return to the setup window. It automatically detects the extension ID from the browser profile, downloads and checksum-verifies the precompiled host, and registers it.
-5. Reload PocketFiles and select **Connect folder**.
+3. Start.bat runs verbose prerequisite checks. A published release uses a self-contained precompiled Native Host; normal users do not need the .NET SDK, NuGet, Git, or Node.js. If the selected browser is missing, setup can offer to install it with `winget`.
+4. Setup prints `chrome://extensions/` or `edge://extensions/` and asks you to confirm Developer mode. It does not open the browser automatically.
+5. Confirm that the ZIP is extracted, then follow the displayed **Load unpacked** steps: enable Developer mode, click Load unpacked, select the exact PocketFiles folder containing `manifest.json`, and return to the setup terminal.
+6. Press Enter in the setup terminal to continue. Then enter the Extension ID displayed on the PocketFiles extension card. Setup verifies it against the browser profile entry (Preferences or Secure Preferences) for the exact selected folder. A malformed or detected-mismatched ID is rejected and requested again. If Chromium profile metadata is unavailable, setup asks you to visually confirm the ID before continuing.
+7. Setup downloads the matching precompiled host, verifies its SHA-256 checksum and signature status, and registers it for the current Windows user.
+8. Manually return to the extensions page, click Reload on PocketFiles, and select **Connect folder**.
 
-The browser's one-time **Load unpacked** confirmation remains necessary while PocketFiles is distributed outside the Chrome Web Store. `Start.bat` opens the extensions page for you and removes the separate extension-ID copy/paste step.
-
+The one-time **Load unpacked** confirmation remains necessary while PocketFiles is distributed outside browser stores. The setup intentionally does not launch a browser page on your behalf; you remain in control of the browser interaction.
 ### Developer source build (optional)
 
 Contributors can build from source on Windows with the .NET 10 SDK and NuGet access:
@@ -99,7 +101,7 @@ Use `-Browser Edge` for Edge. This removes the Native Messaging registration but
 ## Troubleshooting installation
 
 - **Host unavailable:** rerun `Start.bat` from the same project folder, select the browser where PocketFiles is loaded, and reload the extension.
-- **Extension ID not detected:** ensure PocketFiles was loaded unpacked from the exact folder containing `Start.bat`. If the browser profile is non-standard or locked, use the ID fallback offered by setup.
+- **Extension ID rejected or not verified:** ensure PocketFiles was loaded unpacked from the exact folder containing `manifest.json`. Enter the ID shown on that extension card. If profile metadata is not readable, compare the ID carefully with the one shown on the PocketFiles extension card and confirm it manually when prompted. The setup reads from the console directly; press Enter in the terminal, not in the browser.
 - **Prebuilt host download fails:** confirm the matching GitHub Release contains the native-host ZIP and checksum. Install the .NET 10 SDK only if you are intentionally building from source.
 - **A folder is unavailable:** the drive may be disconnected, the folder may have moved, or Windows may deny access. Choose it again from PocketFiles.
 - **A linked directory will not open:** native browsing deliberately blocks traversal through child symbolic links, junctions, and other reparse-point directories.
@@ -114,9 +116,9 @@ The installer publishes every build into `publish\releases\<unique-build-id>` an
 
 ## Current installer notes
 
-`Start.bat` calls the root-level `Setup-PocketFiles.ps1`. The setup script detects the extension ID by matching the loaded unpacked extension path in the selected browser profile, downloads the version-matched precompiled Native Host ZIP and SHA-256 checksum from the GitHub Release, verifies the checksum, and passes the executable to `Install-NativeHost.ps1`. Normal users do not need the .NET SDK or NuGet. Contributors and CI can still request a source build with `-BuildFromSource`.
+`Start.bat` calls the root-level `Setup-PocketFiles.ps1`. The setup script waits for Enter after the manual Load unpacked step, then asks for the Extension ID and verifies that it is registered in the selected browser profile for the exact loaded unpacked project path whenever that profile data is available. It uses direct console input and never launches the browser. It downloads the version-matched precompiled Native Host ZIP and SHA-256 checksum from the GitHub Release, verifies the checksum, and passes the executable to `Install-NativeHost.ps1`. It prints the extensions page URL without opening a browser automatically. Normal users do not need the .NET SDK or NuGet. Contributors and CI can still request a source build with `-BuildFromSource`.
 
-The browser requires the user to approve **Developer mode → Load unpacked** once when PocketFiles is distributed as an unpacked extension. The setup script opens the correct extensions page and waits for that action; it cannot silently install an unpacked extension on an unmanaged consumer browser.
+The browser requires the user to approve **Developer mode → Load unpacked** once when PocketFiles is distributed as an unpacked extension. Setup prints the correct extensions-page URL and waits for you to perform that action manually; it never opens the browser automatically and cannot silently install an unpacked extension on an unmanaged consumer browser.
 
 `Install-NativeHost.ps1` verifies the generated manifest and registered per-user Native Messaging entry. If registration or verification fails, it restores the previously installed manifest. Host executables continue to install into unique release directories so running native-host processes are not overwritten.
 

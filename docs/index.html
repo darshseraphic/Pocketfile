@@ -56,7 +56,7 @@
           <a class="text-link" href="#experience">Explore the workspace <span aria-hidden="true">↓</span></a>
         </div>
         <div class="hero-meta" aria-label="Product details">
-          <span>Chrome 116+</span><i aria-hidden="true"></i><span>Local-first</span><i aria-hidden="true"></i><span>Windows native integration</span>
+          <span>Chrome 141+</span><i aria-hidden="true"></i><span>Local-first</span><i aria-hidden="true"></i><span>Windows native integration</span>
         </div>
       </div>
 
@@ -182,16 +182,16 @@
         <div class="install-copy">
           <div class="section-label"><span class="section-line"></span> 04 / Get started</div>
           <h2 id="install-title">A few steps<br>to your files.</h2>
-          <p>Download the PocketFiles release ZIP, extract it to a stable folder, and run <code>Start.bat</code>. The setup guides the one-time browser approval, detects the extension ID, downloads the prebuilt Windows Native Host, verifies its checksum, and registers it for your account.</p>
+          <p>Download the PocketFiles release ZIP, extract it to a stable folder, and run <code>Start.bat</code>. The setup checks prerequisites, guides the one-time browser approval without opening the browser automatically, verifies the Extension ID you enter against the loaded project folder, downloads the prebuilt Windows Native Host, verifies its checksum, and registers it for your account.</p>
           <div class="install-callout"><span class="callout-icon">i</span><div><strong>One browser confirmation is required.</strong><br>For an unpacked extension, enable Developer mode and select <strong>Load unpacked</strong> once. The setup handles the remaining native-host steps.</div></div>
           <p class="license-inline">PocketFiles is distributed under the MIT License. You may use, modify, fork, and redistribute it under the terms in <strong>LICENSE.txt</strong>.</p>
           <a class="button button-primary repo-button" href="https://github.com/darshseraphic/Pocketfile/releases" target="_blank" rel="noopener noreferrer">Download release <span aria-hidden="true">↗</span></a>
         </div>
         <div class="install-steps">
           <div class="install-step"><span class="step-number">01</span><div><h3>Download and extract</h3><p>Download the `PocketFiles-&lt;version&gt;-Windows.zip` asset from GitHub Releases and extract it to a folder you will keep in place.</p></div></div>
-          <div class="install-step"><span class="step-number">02</span><div><h3>Run Start.bat</h3><p>Choose Chrome or Microsoft Edge. The setup opens the browser's extensions page if PocketFiles is not loaded yet.</p></div></div>
-          <div class="install-step"><span class="step-number">03</span><div><h3>Load the unpacked extension once</h3><p>Enable Developer mode, click <strong>Load unpacked</strong>, and select the extracted project folder containing <code>manifest.json</code>.</p></div></div>
-          <div class="install-step"><span class="step-number">04</span><div><h3>Let setup finish</h3><p>Return to the setup window. It detects the extension ID, downloads and verifies the prebuilt Native Host, then registers it. No .NET SDK or NuGet setup is needed.</p></div></div>
+          <div class="install-step"><span class="step-number">02</span><div><h3>Run Start.bat</h3><p>Choose Chrome or Microsoft Edge. Setup checks dependencies in verbose mode and prints the extensions-page URL; it does not open the browser automatically.</p></div></div>
+          <div class="install-step"><span class="step-number">03</span><div><h3>Load the unpacked extension once</h3><p>Confirm Developer mode, manually open the displayed extensions-page URL, click <strong>Load unpacked</strong>, and select the extracted project folder containing <code>manifest.json</code>.</p></div></div>
+          <div class="install-step"><span class="step-number">04</span><div><h3>Let setup finish</h3><p>Return to the setup window, enter the Extension ID shown on the PocketFiles card, and let setup verify it against the selected project path. It then downloads and verifies the prebuilt Native Host and registers it. No .NET SDK or NuGet setup is needed.</p></div></div>
           <div class="install-step"><span class="step-number">05</span><div><h3>Connect a folder</h3><p>Reload PocketFiles, open it from the browser toolbar, choose <strong>Connect folder</strong>, and select the folder you want to use.</p></div></div>
         </div>
       </div>
@@ -206,7 +206,7 @@
       <div class="faq-layout">
         <div><div class="section-label"><span class="section-line"></span> 05 / Useful details</div><h2 id="faq-title">A little more<br>to know.</h2><p>Some details before you connect a folder.</p></div>
         <div class="faq-list">
-          <details><summary>Which browsers does PocketFiles support?</summary><p>PocketFiles is a Manifest V3 extension for desktop Chromium browsers. The supplied manifest specifies Chrome 116 or later. The project guide also includes setup notes for Chrome and Edge.</p></details>
+          <details><summary>Which browsers does PocketFiles support?</summary><p>PocketFiles is a Manifest V3 extension for desktop Chromium browsers. The supplied manifest specifies Chrome 141 or later. The project guide also includes setup notes for Chrome and Edge.</p></details>
           <details><summary>Does PocketFiles load every indexed file at startup?</summary><p>No. It restores the first 100 entries in the current directory, then fetches additional pages as you scroll. File metadata is fetched only for visible rows. Entire-folder discovery is a separate action.</p></details>
           <details><summary>Does PocketFiles upload or sync my files?</summary><p>The current project processes files locally and does not use a PocketFiles cloud service. Access is limited to folders you choose through the browser's folder picker. Review the security notes for the full data-handling description.</p></details>
           <details><summary>Do I need the .NET SDK?</summary><p>No. Normal users download a precompiled, self-contained Native Host from the matching GitHub Release. The .NET 10 SDK is only needed for contributors building from source and Windows CI.</p></details>

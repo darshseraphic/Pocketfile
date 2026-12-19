@@ -24,13 +24,13 @@ PocketFiles is distributed as an unpacked Chromium extension in this repository.
 
 1. Download the latest `PocketFiles-<version>-Windows.zip` asset from the [GitHub Releases page](https://github.com/darshseraphic/Pocketfile/releases) and extract it to a stable folder. You do not need to clone the repository.
 2. Double-click `Start.bat` and choose Chrome or Edge.
-3. On first installation, the setup opens the browser's extensions page. Enable **Developer mode**, click **Load unpacked**, and select the extracted project folder (the folder containing `manifest.json`).
-4. Return to the setup window and press Enter. The script detects the extension ID from the browser profile automatically; you normally do not need to copy or type the 32-character ID.
-5. Wait while the precompiled Windows Native Host is downloaded, its SHA-256 checksum is verified, and the native messaging registration is installed.
-6. Reload PocketFiles on the extensions page and open it from the browser toolbar.
-
-If PocketFiles is already loaded from the same project folder, `Start.bat` detects it and skips the browser-loading step. Keep the extracted folder in the same location after loading it; the browser associates an unpacked extension with its loaded path.
-
+3. Follow the verbose prerequisite checks. For normal releases, setup uses a self-contained precompiled Native Host; it does not install the .NET SDK, NuGet, Node.js, or Git. If the selected browser is not installed and `winget` is available, setup can offer to install it.
+4. When asked, confirm that Developer mode is enabled. Setup displays the correct address (`chrome://extensions/` for Chrome or `edge://extensions/` for Edge), but **does not open the browser automatically**. Open that address yourself.
+5. Confirm that the PocketFiles ZIP is extracted to the folder shown in the setup window.
+6. On the extensions page, enable **Developer mode**, click **Load unpacked**, and select the extracted PocketFiles folder containing `manifest.json`. Return to the setup terminal and press **Enter**. The prompt uses direct console input; do not press Enter in the browser window.
+7. Enter the 32-character Extension ID shown on the PocketFiles extension card. Setup checks its format and compares it with the browser profile entry (Preferences or Secure Preferences) for the exact folder. A malformed or detected-mismatched ID is rejected and requested again. If profile metadata is unavailable, setup asks you to visually confirm the ID before continuing.
+8. Setup downloads the version-matched precompiled Native Host, verifies its SHA-256 checksum and signature status, and registers it for the current Windows user.
+9. Return to the browser extensions page yourself, click **Reload** on PocketFiles, and open its side panel.
 ### Why is one browser step still required?
 
 A locally distributed unpacked extension must be approved by the browser user through Developer mode and **Load unpacked**. A generic local setup script cannot silently install a normal consumer Chrome/Edge extension. A one-click browser install requires publishing through the Chrome Web Store or using a managed enterprise deployment policy. See the [Chrome distribution guide](https://developer.chrome.com/docs/extensions/how-to/distribute).
@@ -49,18 +49,20 @@ You do **not** need Git, Node.js, the .NET SDK, or NuGet for a published release
 
 ### What Start.bat does
 
-1. Opens the selected browser's extensions page if PocketFiles is not loaded yet.
-2. Waits for you to load the unpacked extension once.
-3. Scans the browser's local profile preferences to detect the extension ID for the current PocketFiles project path.
-4. Downloads `PocketFiles.NativeHost-win-x64.zip` and its `.sha256` checksum from the release tag matching `manifest.json`.
-5. Verifies the ZIP checksum before extracting or registering the host.
-6. Verifies the executable Authenticode signature. A valid trusted signature is accepted; if the executable is unsigned, setup asks for explicit confirmation; an invalid or untrusted signature is rejected.
-7. Installs the executable into a unique release directory, writes the Native Messaging manifest, and registers the host under the current user's registry hive.
-8. Preserves the previous registration if the update fails.
+1. Checks 64-bit Windows, PowerShell, ZIP extraction, Registry access, HTTPS/TLS, and the selected browser. If the browser is missing, setup can offer installation through `winget`.
+2. Prints the selected extensions-page URL and asks you to confirm Developer mode. It never opens Chrome or Edge automatically.
+3. Asks you to confirm that the PocketFiles release ZIP has been extracted to the displayed project folder.
+4. Displays the exact **Load unpacked** instructions and waits for you to return to the terminal and press Enter.
+5. Prompts for the Extension ID using direct console input. It validates the 32-character Chromium format and checks it against the exact project path when browser profile data is available. A detected wrong ID is rejected and requested again; when profile data cannot be read, setup requires manual visual confirmation.
+6. Downloads `PocketFiles.NativeHost-win-x64.zip` and its `.sha256` checksum from the release tag matching `manifest.json`.
+7. Verifies the ZIP checksum before extracting or registering the host.
+8. Verifies the executable Authenticode signature. A valid trusted signature is accepted; if the executable is unsigned, setup asks for explicit confirmation; an invalid or untrusted signature is rejected.
+9. Installs the executable into a unique release directory, writes the Native Messaging manifest, and registers the host under the current user's registry hive.
+10. Preserves the previous registration if the update fails.
 
 The installer runs per-user and normally does not require administrator privileges. It never permanently changes the PowerShell execution policy. If Authenticode signing has not been configured for that release, setup warns that the publisher is unverified, confirms the SHA-256 checksum over HTTPS, and asks before continuing. A present-but-invalid or untrusted signature stops installation.
 
-For Edge, run `Start.bat Edge`; for Chrome, run `Start.bat Chrome`.
+For Edge, run `Start.bat Edge`; for Chrome, run `Start.bat Chrome`. The setup output is verbose so dependency checks and installer decisions are visible.
 
 ### Developer source build (optional)
 
@@ -135,6 +137,20 @@ The Windows side panel hides the browser-only **Recent**, **Favorites**, and **D
 | **New folder** | Creates a directory inside the current Windows-native folder. |
 | **Paste** | Copies file paths from the Windows file clipboard into the current Windows-native folder. |
 | Footer/status | Shows connection, loading, search, and file-operation status messages. |
+
+### Full-screen Explorer workspace
+
+The full-screen workspace follows the supplied Explorer-style layout:
+
+- **Tabs:** New tab opens the connected root in another tab. Tabs keep their own path, search query, view, sort order, and Back/Forward history while sharing the currently connected root. Use the close control or `Ctrl+W` to close a tab; `Ctrl+T` creates one.
+- **Navigation row:** Back and Forward follow the active tab's folder history. Up opens the parent folder. Refresh requests the current directory again. Breadcrumbs navigate to a visible ancestor. `Alt+Left` and `Alt+Right` follow Back and Forward.
+- **Search:** The same provider-specific search control is used as in the compact panel. Windows mode shows Names and Names + content; browser mode shows Discover and Entire folder.
+- **Left sidebar:** Shows provider-supported quick-access views and a folder tree rooted at the connected folder. Expand a folder to request its immediate child directories from the active provider. The tree does not invent drive letters or sample folders, and it does not recursively scan the whole root at startup.
+- **Details view:** Shows real file/folder names, modification date and time, type, and file size. Select a column heading to sort the currently loaded records; click it again to reverse the order. More results continue to arrive through the provider's pagination. Folder aggregate size is left blank rather than recursively scanning the folder.
+- **Preview pane:** Choose Preview to display content for supported files. Windows mode reads through the Native Host; browser mode reads through the selected folder handle. Unsupported and oversized files show an explanatory message.
+- **Toolbar and status:** Existing connect, create-folder, paste, layout, selection, and file-operation controls are moved into the workspace toolbar, not reimplemented as separate demo actions. The footer continues to report live application status.
+
+The design reference is a visual guide only. Its sample names, dates, and file contents are not part of PocketFiles. The workspace is populated from real Windows or browser-provider directory entries and metadata.
 
 ## 5. Browse folders
 
@@ -346,6 +362,8 @@ The theme button switches between light and dark. The default follows the operat
 6. The active provider, connected root, current relative folder, search query, and view are carried into the new workspace. The workspace opens in Details/list layout by default; use its layout button to switch to grid view. File access still uses the same Windows Native Host or browser folder provider; the full-screen window does not grant extra filesystem permissions.
 7. Click the top-right return button to reopen PocketFiles in the original browser side panel. After returning, the side panel refreshes its current folder and synchronizes the theme preference.
 
+The full-screen workspace uses an Explorer-inspired shell with a top tab strip, Back/Forward/Up/Refresh controls, a breadcrumb address bar, search, a command toolbar, a left Quick access/navigation rail, and the current folder contents. You can open several tabs; each tab retains its own folder path, view, search query, and navigation history while using the same connected provider root. Use Ctrl+T to open a tab, Ctrl+W to close the current tab (when more than one is open), Alt+Left to go back, and Alt+Right to go forward. The optional Preview button opens a right-hand pane; selecting a file in the main pane loads its real content through the active provider when the file type and size are supported. The preview pane does not use sample/demo records. The folder tree shows only real subfolders under the selected root; it does not invent This PC drives or enumerate unrelated locations.
+
 The full-screen workspace is a Chrome-managed extension window, not a separately installed Windows application. If the original browser window has been closed or the side panel cannot be reopened, the return button exits immersive full screen into a maximized app window; close it with `Alt+F4` when finished. `Escape`/`F11` behavior is controlled by the browser and may exit its fullscreen presentation independently.
 
 The layout button toggles list and grid presentation. It changes presentation only; it does not move or alter files.
@@ -356,7 +374,7 @@ In the full-screen workspace, the left navigation rail contains the Library shor
 
 Select a folder name in the tree to open it in the main pane. The tree expands the active path as you navigate through the file list, breadcrumbs, or Up button. A folder that cannot be read displays a Retry action. Reparse points (such as junctions and symbolic links) are not followed by the tree.
 
-The default workspace list is the **Details** layout. Its columns are:
+The default workspace list is the **Details** layout. Details mode also applies while viewing Recent and Favorites. The displayed names, modification timestamps, file types, and file sizes come from the connected filesystem or saved provider records; no example filenames or hard-coded demonstration data are used. Its columns are:
 
 - **Name** — file or folder name and icon.
 - **Date modified** — the local date and time reported by the active filesystem provider.
@@ -414,12 +432,14 @@ The extension does not declare website host permissions. The native host makes n
 - Keep the extracted project folder in a stable location.
 - Run `Start.bat` again from that same folder after the extension is loaded.
 
-**The setup script cannot detect the extension ID automatically.**
+**The Extension ID is rejected or cannot be verified.**
 
-- Confirm PocketFiles was loaded unpacked from the exact folder where `Start.bat` is located.
-- Check that you selected the same browser and profile in which PocketFiles is loaded.
-- If the browser profile is locked, custom, or non-standard, use the manual ID fallback offered by setup.
-- The ID must contain 32 characters from `a` through `p`.
+- Confirm PocketFiles was loaded unpacked from the exact folder printed by `Start.bat` (the folder containing `manifest.json`).
+- Check that you selected the same browser where PocketFiles is loaded.
+- Enter the ID shown on the PocketFiles extension card. It must contain exactly 32 characters using only letters `a` through `p`.
+- If you use a non-default browser profile, provide its User Data folder when setup asks for it.
+- If the browser profile file cannot be read while the browser is running, copy the ID first, close the browser completely, and enter the ID again so setup can re-read the saved profile.
+- Setup will not register an unverified ID; correct the folder/profile selection and retry.
 
 **The precompiled host download or checksum verification fails.**
 
@@ -587,3 +607,17 @@ Only do this if you want to remove all PocketFiles native root registrations and
 - [Windows Native Host implementation notes](native-host/windows/README.md)
 - [Release history](CHANGELOG.md)
 - [License](LICENSE.txt)
+
+
+## Workspace appearance polish (1.4.3)
+
+- The workspace Settings placeholder now uses a compact sliders/tuning icon. The control remains disabled until a settings panel is implemented.
+- Scrollable file results, the folder tree, preview content, and properties content use a slim, rounded scrollbar.
+- Scrollbar thumbs stay subtle while idle and become easier to see when the pointer is over a scroll area or keyboard focus is inside it.
+- Scrollbar colors adapt to the active light or dark theme. These styling changes do not alter folder pagination or virtual scrolling.
+
+## Full-screen workspace header (1.4.2)
+
+The full-screen workspace keeps a compact search field in the top action row beside the connection status, display-mode control, disabled Settings placeholder, and theme button. Search scope and Windows search mode controls remain in the command bar. The source side panel is closed after the dedicated workspace window opens, then reopened by the workspace return control. This transition requires Chrome 141 or newer.
+
+Use **Refresh** to reload the active directory from the selected provider. In the full-screen workspace, Refresh also rebuilds the visible folder tree and re-runs the current search when a query is present.

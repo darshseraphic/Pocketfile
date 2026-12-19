@@ -128,14 +128,19 @@ let workspaceLaunch = null;
     windowsRecents: [],
     view: 'all',
     grid: false,
+    sortBy: 'name',
+    sortDir: 'asc',
     activePreview: null,
     previewUrl: null,
     toastTimer: null,
     themePreference: 'system',
     folderTreeNodes: new Map(),
     folderTreeRequestVersion: 0,
-    folderTreeSyncedPath: null
+    folderTreeSyncedPath: null,
+    workspacePreviewOpen: false
   };
+
+  const workspaceModel = { tabs: [], activeId: null, nextId: 1, rootId: undefined, restoring: false };
 
   async function idbGet(key) { return getProviderState(`browser.${key}`); }
   async function idbSet(key, value) { return setProviderState(`browser.${key}`, value); }
@@ -164,6 +169,286 @@ let workspaceLaunch = null;
     state.toastTimer = setTimeout(() => el.classList.remove('visible'), duration);
   }
   function setFooter(message) { $('#footer-status').textContent = message; }
+
+  function setupWorkspaceLayout() {
+    if (!isWorkspaceWindow) return;
+    const workspaceBody = $('#workspace-body');
+    const viewTabs = $('.view-tabs');
+    const browserCard = $('.browser-card');
+    const searchSection = $('.search-section');
+    const searchMetaControls = $('.search-meta-controls');
+    const folderActions = $('.folder-actions');
+    const browserToolbar = $('.browser-toolbar');
+    const browserTools = $('.browser-tools');
+
+    $('#workspace-tabbar').hidden = false;
+    $('#workspace-navigation').hidden = false;
+    $('#workspace-commandbar').hidden = false;
+    workspaceBody.hidden = false;
+
+    // Reuse the real controls and live renderers; this is a layout transformation,
+    // not a second demo filesystem or a parallel set of fake UI actions.
+    $('#workspace-search-slot').hidden = false;
+    $('#workspace-search-slot').append(searchSection);
+    $('.workspace-command-end').prepend(searchMetaControls);
+    $('#workspace-settings-button').hidden = false;
+    $('#search-input').placeholder = 'Search this folder';
+    $('#workspace-address-slot').append($('#breadcrumbs'));
+    $('#workspace-connect-slot').append(folderActions);
+    $('#workspace-file-tools-slot').append($('#new-folder-button'), $('#paste-files-button'), $('#layout-button'));
+    $('#workspace-selection-slot').append($('#selection-toolbar'));
+    $('#workspace-sidebar').append(viewTabs);
+    $('#workspace-content').append(browserCard);
+    $('#workspace-navigation .workspace-history-controls').append($('#up-button'), $('#refresh-button'));
+
+    if (browserToolbar) browserToolbar.hidden = true;
+    $('.intro-row').hidden = true;
+    $('.quick-note').hidden = true;
+    $('#workspace-body').classList.add('is-ready');
+
+    const quickAccessLabel = viewTabs?.querySelector('.workspace-nav-label');
+    if (quickAccessLabel) quickAccessLabel.textContent = 'Quick access';
+    const allFilesTab = viewTabs?.querySelector('[data-view="all"]');
+    if (allFilesTab) allFilesTab.textContent = 'Connected folder';
+
+    // A disconnected workspace still shows the real folder connection action.
+    const sidebarHint = document.createElement('div');
+    sidebarHint.className = 'workspace-sidebar-hint';
+    sidebarHint.innerHTML = '<span class="workspace-sidebar-hint-icon" aria-hidden="true">⌂</span><span><strong>Folder navigation</strong><small>Only folders from your connected location appear here.</small></span>';
+    $('#workspace-sidebar').prepend(sidebarHint);
+
+    // Reparenting the existing elements preserves all their original event handlers.
+    if (browserTools) browserTools.replaceChildren();
+    renderWorkspaceTabs();
+    updateWorkspaceNavigation();
+  }
+
+  function makeWorkspaceTab(snapshot = {}) {
+    const id = `workspace-tab-${workspaceModel.nextId++}`;
+    const path = Array.isArray(snapshot.path) ? [...snapshot.path] : [...state.currentPath];
+    const view = ['all', 'recent', 'favorites'].includes(snapshot.view) ? snapshot.view : 'all';
+    return {
+      id,
+      title: path.at(-1) || state.root?.name || 'Connected folder',
+      path,
+      view,
+      query: String(snapshot.query || ''),
+      grid: Boolean(snapshot.grid),
+      sortBy: ['name', 'date', 'type', 'size'].includes(snapshot.sortBy) ? snapshot.sortBy : state.sortBy,
+      sortDir: snapshot.sortDir === 'desc' ? 'desc' : 'asc',
+      history: [{ path: [...path], view }],
+      historyIndex: 0,
+      locationKey: `${view}:${path.join('/')}`
+    };
+  }
+
+  function activeWorkspaceTab() {
+    return workspaceModel.tabs.find((tab) => tab.id === workspaceModel.activeId) || null;
+  }
+
+  function workspaceLocationKey(path = state.currentPath, view = state.view) {
+    return `${view}:${path.join('/')}`;
+  }
+
+  function syncWorkspaceTabState() {
+    if (!isWorkspaceWindow) return;
+    if (workspaceModel.rootId !== state.rootId) {
+      workspaceModel.rootId = state.rootId;
+      const replacement = makeWorkspaceTab({ path: state.currentPath, view: state.view, query: $('#search-input').value, grid: state.grid });
+      workspaceModel.tabs = [replacement];
+      workspaceModel.activeId = replacement.id;
+    }
+    if (!workspaceModel.tabs.length) {
+      const tab = makeWorkspaceTab({ path: state.currentPath, view: state.view });
+      workspaceModel.tabs.push(tab);
+      workspaceModel.activeId = tab.id;
+    }
+
+    const tab = activeWorkspaceTab();
+    if (!tab) return;
+    const key = workspaceLocationKey();
+    if (key !== tab.locationKey) {
+      clearWorkspacePreview();
+      if (!workspaceModel.restoring) {
+        tab.history = tab.history.slice(0, tab.historyIndex + 1);
+        const last = tab.history.at(-1);
+        if (!last || workspaceLocationKey(last.path, last.view) !== key) {
+          tab.history.push({ path: [...state.currentPath], view: state.view });
+          tab.historyIndex = tab.history.length - 1;
+        }
+      } else {
+        const matchIndex = tab.history.findIndex((entry) => workspaceLocationKey(entry.path, entry.view) === key);
+        if (matchIndex >= 0) tab.historyIndex = matchIndex;
+      }
+      tab.locationKey = key;
+    }
+    tab.path = [...state.currentPath];
+    tab.view = state.view;
+    tab.query = $('#search-input').value;
+    tab.grid = state.grid;
+    tab.sortBy = state.sortBy;
+    tab.sortDir = state.sortDir;
+    tab.title = state.currentPath.at(-1) || state.root?.name || 'Connected folder';
+    renderWorkspaceTabs();
+    updateWorkspaceNavigation();
+  }
+
+  function renderWorkspaceTabs() {
+    const bar = $('#workspace-tab-list');
+    if (!bar || !isWorkspaceWindow) return;
+    if (!workspaceModel.tabs.length) {
+      bar.innerHTML = '<span class="workspace-tab-empty">PocketFiles</span>';
+      return;
+    }
+    bar.innerHTML = workspaceModel.tabs.map((tab) => {
+      const active = tab.id === workspaceModel.activeId;
+      return `<div class="workspace-tab ${active ? 'active' : ''}" role="presentation">
+        <button class="workspace-tab-select" type="button" role="tab" data-workspace-tab="${escapeHTML(tab.id)}" aria-selected="${active}" title="${escapeHTML(tab.title)}">
+          <span class="workspace-tab-folder" aria-hidden="true">${folderSvg()}</span><span class="workspace-tab-title">${escapeHTML(tab.title)}</span>
+        </button>
+        ${workspaceModel.tabs.length > 1 ? `<button class="workspace-tab-close" type="button" data-workspace-close="${escapeHTML(tab.id)}" aria-label="Close ${escapeHTML(tab.title)} tab" title="Close tab">×</button>` : ''}
+      </div>`;
+    }).join('');
+  }
+
+  function updateWorkspaceNavigation() {
+    if (!isWorkspaceWindow) return;
+    const tab = activeWorkspaceTab();
+    $('#workspace-back').disabled = !tab || tab.historyIndex <= 0;
+    $('#workspace-forward').disabled = !tab || tab.historyIndex >= tab.history.length - 1;
+    $('#up-button').disabled = !state.root || state.currentPath.length === 0 || state.view !== 'all' || Boolean($('#search-input').value.trim());
+    $('#workspace-preview-toggle').setAttribute('aria-pressed', String(state.workspacePreviewOpen));
+    $('#workspace-preview-toggle').classList.toggle('active', state.workspacePreviewOpen);
+  }
+
+  async function restoreWorkspaceTab(tab) {
+    if (!tab) return;
+    clearWorkspacePreview();
+    workspaceModel.restoring = true;
+    state.currentPath = [...tab.path];
+    state.view = state.nativeMode ? 'all' : tab.view;
+    state.grid = tab.grid;
+    state.sortBy = tab.sortBy || 'name';
+    state.sortDir = tab.sortDir || 'asc';
+    state.selected.clear();
+    $('#search-input').value = tab.query;
+    updateTabs();
+    try {
+      if (state.root) {
+        if (state.nativeMode) {
+          state.current = { name: state.currentPath.at(-1) || state.nativeRoot.name, native: true };
+          await loadCurrentDirectoryPage({ reset: true, quiet: true });
+        } else {
+          await resolveCurrentDirectory();
+          await loadDirectorySurface({ force: true, quiet: true });
+        }
+        await syncFolderTreeToCurrentPath();
+        if (tab.query) queueSearch(tab.query);
+        else if (state.view === 'recent' || state.view === 'favorites') await loadSpecialViewRecords();
+      }
+    } catch (error) {
+      console.warn('PocketFiles could not restore a workspace tab:', error);
+      toast(error?.message || 'Could not restore this tab location.');
+    } finally {
+      tab.locationKey = workspaceLocationKey();
+      render();
+      workspaceModel.restoring = false;
+    }
+  }
+
+  async function activateWorkspaceTab(id) {
+    if (id === workspaceModel.activeId) return;
+    const target = workspaceModel.tabs.find((tab) => tab.id === id);
+    if (!target) return;
+    syncWorkspaceTabState();
+    workspaceModel.activeId = target.id;
+    await restoreWorkspaceTab(target);
+  }
+
+  async function createWorkspaceTab() {
+    syncWorkspaceTabState();
+    const tab = makeWorkspaceTab({ path: [], view: 'all', query: '', grid: false });
+    workspaceModel.tabs.push(tab);
+    workspaceModel.activeId = tab.id;
+    await restoreWorkspaceTab(tab);
+  }
+
+  async function closeWorkspaceTab(id) {
+    if (workspaceModel.tabs.length <= 1) return;
+    const index = workspaceModel.tabs.findIndex((tab) => tab.id === id);
+    if (index < 0) return;
+    const wasActive = workspaceModel.activeId === id;
+    workspaceModel.tabs.splice(index, 1);
+    if (wasActive) {
+      const target = workspaceModel.tabs[Math.max(0, index - 1)];
+      workspaceModel.activeId = target.id;
+      await restoreWorkspaceTab(target);
+    } else {
+      renderWorkspaceTabs();
+    }
+  }
+
+  async function moveWorkspaceHistory(delta) {
+    const tab = activeWorkspaceTab();
+    if (!tab) return;
+    const nextIndex = tab.historyIndex + delta;
+    if (nextIndex < 0 || nextIndex >= tab.history.length) return;
+    tab.historyIndex = nextIndex;
+    const target = tab.history[nextIndex];
+    tab.path = [...target.path];
+    tab.view = target.view;
+    tab.query = '';
+    await restoreWorkspaceTab(tab);
+  }
+
+  function clearWorkspacePreview() {
+    if (!isWorkspaceWindow) return;
+    if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
+    state.previewUrl = null;
+    state.activePreview = null;
+    const previewContent = $('#preview-content');
+    if (previewContent) previewContent.replaceChildren();
+    const previewDialog = $('#preview-dialog');
+    if (previewDialog?.open) previewDialog.close();
+    if (state.workspacePreviewOpen) updateWorkspacePreviewPane();
+  }
+
+  function updateWorkspacePreviewPane() {
+    if (!isWorkspaceWindow) return;
+    const pane = $('#workspace-preview-pane');
+    pane.hidden = !state.workspacePreviewOpen;
+    $('#workspace-body').classList.toggle('has-preview', state.workspacePreviewOpen);
+    if (!state.workspacePreviewOpen) return;
+    const active = state.activePreview;
+    $('#workspace-preview-name').textContent = active?.metadata?.name || active?.file?.name || active?.record?.name || 'No item selected';
+    const size = active?.metadata?.size ?? active?.file?.size ?? active?.record?.size;
+    const modified = active?.metadata?.modified ?? active?.file?.lastModified ?? active?.record?.modified;
+    $('#workspace-preview-meta').textContent = active ? `${size == null ? 'Size unavailable' : formatSize(size)} · Modified ${formatDateTime(modified)}` : 'Select a file to preview it.';
+    const target = $('#workspace-preview-content');
+    target.replaceChildren();
+    if (active) {
+      const source = $('#preview-content');
+      for (const child of [...source.childNodes]) target.append(child.cloneNode(true));
+    } else {
+      const placeholder = document.createElement('p');
+      placeholder.className = 'workspace-preview-placeholder';
+      placeholder.textContent = 'Select a file and choose Preview to inspect its contents here.';
+      target.append(placeholder);
+    }
+    $('#workspace-preview-open').hidden = !state.nativeMode || !active;
+    $('#workspace-preview-download').hidden = !active;
+  }
+
+  function toggleWorkspacePreview(force) {
+    if (!isWorkspaceWindow) return;
+    state.workspacePreviewOpen = typeof force === 'boolean' ? force : !state.workspacePreviewOpen;
+    if (state.workspacePreviewOpen) {
+      const previewDialog = $('#preview-dialog');
+      if (previewDialog?.open) previewDialog.close();
+    }
+    updateWorkspacePreviewPane();
+    updateWorkspaceNavigation();
+  }
 
   function setBrowserPickerFallback(visible) {
     const button = $('#browser-folder-button');
@@ -346,8 +631,18 @@ let workspaceLaunch = null;
       toast('Full-screen workspace windows are not available in this browser.');
       return;
     }
+    if (typeof chrome.sidePanel?.close !== 'function') {
+      toast('Update Chrome to version 141 or newer to open the workspace without leaving the side panel behind.', 5000);
+      return;
+    }
+
+    let storageKey = null;
+    let workspaceWindowId = null;
     try {
       const sourceWindow = await chrome.windows.getCurrent();
+      if (!Number.isSafeInteger(sourceWindow?.id) || sourceWindow.id < 0) {
+        throw new Error('Could not identify the browser window containing the PocketFiles side panel.');
+      }
       const launchId = crypto.randomUUID();
       const launchState = normalizeWorkspaceLaunch({
         provider: state.nativeMode ? 'windows' : 'browser',
@@ -355,28 +650,28 @@ let workspaceLaunch = null;
         query: $('#search-input').value.trim(),
         view: state.view,
         grid: false
-      }, sourceWindow?.id);
-      const storageKey = workspaceLaunchStorageKey(launchId);
+      }, sourceWindow.id);
+      storageKey = workspaceLaunchStorageKey(launchId);
       await chrome.storage.session.set({ [storageKey]: launchState });
-      const url = buildWorkspaceWindowUrl(
-        chrome.runtime.getURL('sidepanel.html'),
-        launchId,
-        sourceWindow?.id
-      );
-      try {
-        await chrome.windows.create({
-          url,
-          type: 'popup',
-          state: 'fullscreen',
-          focused: true
-        });
-      } catch (error) {
-        await chrome.storage.session.remove(storageKey).catch(() => {});
-        throw error;
-      }
+      const url = buildWorkspaceWindowUrl(chrome.runtime.getURL('sidepanel.html'), launchId, sourceWindow.id);
+      const created = await chrome.windows.create({
+        url,
+        type: 'popup',
+        state: 'fullscreen',
+        focused: true
+      });
+      workspaceWindowId = created?.id ?? null;
+
+      // Chrome 141+ exposes sidePanel.close(). Close the source panel after the
+      // dedicated workspace exists so it cannot remain visible behind it.
+      await chrome.sidePanel.close({ windowId: sourceWindow.id });
     } catch (error) {
+      if (storageKey) await chrome.storage.session.remove(storageKey).catch(() => {});
+      if (Number.isSafeInteger(workspaceWindowId) && workspaceWindowId >= 0) {
+        await chrome.windows.remove(workspaceWindowId).catch(() => {});
+      }
       console.error('PocketFiles could not open the full-screen workspace:', error);
-      toast('Could not open the full-screen workspace. Check Chrome window permissions and try again.');
+      toast(error?.message || 'Could not open the full-screen workspace. Check Chrome window permissions and try again.', 5000);
     }
   }
 
@@ -1955,18 +2250,36 @@ let workspaceLaunch = null;
   }
 
   async function refreshIndex() {
+    if (!state.root) return;
+    const query = $('#search-input').value.trim();
+
     if (state.nativeMode) {
+      state.searchAbortController?.abort();
       await loadCurrentDirectoryPage({ reset: true, quiet: true });
+      if (isWorkspaceWindow) {
+        resetFolderTree();
+        await syncFolderTreeToCurrentPath();
+      }
+      if (query) queueSearch(query);
       render();
+      toast('Folder refreshed');
       return;
     }
+
     const activeIndexing = state.indexingPromise;
     if (activeIndexing) await activeIndexing;
     if (state.fullFolderScanPromise) cancelEntireFolderScan();
     if (state.fullFolderScanPromise) await state.fullFolderScanPromise;
     await loadDirectorySurface({ force: true });
     await loadCurrentDirectoryPage({ reset: true, quiet: true });
+    if (isWorkspaceWindow) {
+      resetFolderTree();
+      await syncFolderTreeToCurrentPath();
+    }
+    if (state.view === 'recent' || state.view === 'favorites') await loadSpecialViewRecords();
+    if (query) queueSearch(query);
     render();
+    toast('Folder refreshed');
   }
 
   async function resolveCurrentDirectory({ useCachedHandles = true } = {}) {
@@ -2315,6 +2628,34 @@ let workspaceLaunch = null;
     return state.records;
   }
 
+  function sortVisibleRecords(records) {
+    const direction = state.sortDir === 'desc' ? -1 : 1;
+    const compareText = (left, right) => String(left || '').localeCompare(String(right || ''), undefined, { numeric: true, sensitivity: 'base' });
+    return records.slice().sort((left, right) => {
+      const folderOrder = Number(right.kind === 'directory') - Number(left.kind === 'directory');
+      if (folderOrder) return folderOrder;
+      let comparison = 0;
+      if (state.sortBy === 'date') comparison = (Number(left.modified) || 0) - (Number(right.modified) || 0);
+      else if (state.sortBy === 'size') comparison = (Number(left.size) || 0) - (Number(right.size) || 0);
+      else if (state.sortBy === 'type') comparison = compareText(left.kind === 'directory' ? 'folder' : extOf(left.name), right.kind === 'directory' ? 'folder' : extOf(right.name));
+      else comparison = compareText(left.name, right.name);
+      if (!comparison) comparison = compareText(left.name, right.name);
+      return comparison * direction;
+    });
+  }
+
+  function updateWorkspaceSortHeaders() {
+    if (!isWorkspaceWindow) return;
+    for (const button of document.querySelectorAll('[data-workspace-sort]')) {
+      const active = button.dataset.workspaceSort === state.sortBy;
+      const direction = active ? (state.sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
+      button.setAttribute('aria-sort', direction);
+      button.setAttribute('aria-label', `${button.textContent.replace(/[↑↓]/g, '').trim()}, ${active ? `${direction} order` : 'not sorted'}`);
+      const indicator = button.querySelector('.sort-indicator');
+      if (indicator) indicator.textContent = active ? (state.sortDir === 'asc' ? '↑' : '↓') : '';
+    }
+  }
+
   async function loadSpecialViewRecords() {
     const paths = state.view === 'recent'
       ? state.recents.map((item) => item.path)
@@ -2337,7 +2678,7 @@ let workspaceLaunch = null;
 
     const grid = state.grid;
     const columns = grid ? getGridColumnCount(list) : 1;
-    const itemHeight = grid ? 116 : (isWorkspaceWindow ? 42 : 52);
+    const itemHeight = grid ? 116 : (isWorkspaceWindow ? 43 : 52);
     const rowGap = grid ? 7 : 0;
     const window = calculateVirtualWindow({
       count: records.length,
@@ -2378,16 +2719,18 @@ let workspaceLaunch = null;
   }
 
   function render() {
-    if (!state.root) { renderFolderTree(); return; }
+    if (isWorkspaceWindow) syncWorkspaceTabState();
+    if (!state.root) { renderFolderTree(); updateWorkspacePreviewPane(); return; }
     renderBreadcrumbs();
     renderFolderTree();
     if (isWorkspaceWindow && state.folderTreeSyncedPath !== state.currentPath.join('/')) {
       void syncFolderTreeToCurrentPath();
     }
     const query = $('#search-input').value.trim();
-    const records = getVisibleRecords();
+    const records = sortVisibleRecords(getVisibleRecords());
+    updateWorkspaceSortHeaders();
     const list = $('#file-list');
-    const detailsMode = isWorkspaceWindow && !state.grid && state.view === 'all';
+    const detailsMode = isWorkspaceWindow && !state.grid;
     list.classList.toggle('details-list-mode', detailsMode);
     $('#details-header').hidden = !detailsMode;
     $('#details-header').setAttribute('aria-hidden', String(!detailsMode));
@@ -2465,6 +2808,7 @@ let workspaceLaunch = null;
       state.virtualRangeKey = null;
     }
     renderVirtualWindow(true);
+    if (isWorkspaceWindow) updateWorkspacePreviewPane();
   }
 
   function renderRecord(record, absoluteIndex, totalCount, grid, columns, itemHeight, rowGap) {
@@ -2481,7 +2825,7 @@ let workspaceLaunch = null;
     const openLabel = selectionActive
       ? `${selected ? 'Deselect' : 'Select'} ${isFolder ? 'folder' : 'file'} ${record.name}`
       : `${isFolder ? 'Open folder' : 'Preview file'} ${record.name}`;
-    if (isWorkspaceWindow && !grid && state.view === 'all') {
+    if (isWorkspaceWindow && !grid) {
       const typeText = isFolder ? 'File folder' : (ext ? `${ext.toUpperCase()} file` : 'File');
       return `<article class="file-row details-row ${selected ? 'selected' : ''}" role="listitem" aria-setsize="${totalCount}" aria-posinset="${absoluteIndex + 1}" data-path="${escapeHTML(record.path)}" style="${positionStyle}" draggable="${!isFolder && !selectionActive}">
         <div class="details-name-cell">
@@ -2741,7 +3085,8 @@ let workspaceLaunch = null;
         : 'Preview is not available for this file type.';
       content.innerHTML = `<div class="preview-unsupported">${escapeHTML(reason)}<br><br>You can open it in Windows or download it.</div>`;
     }
-    $('#preview-dialog').showModal();
+    if (isWorkspaceWindow && state.workspacePreviewOpen) updateWorkspacePreviewPane();
+    else $('#preview-dialog').showModal();
   }
 
   function saveBlob(blob, filename) {
@@ -3660,6 +4005,34 @@ let workspaceLaunch = null;
       if (isWorkspaceWindow) exitFullWorkspace();
       else void openFullWorkspace();
     });
+    if (isWorkspaceWindow) {
+      $('#workspace-new-tab').addEventListener('click', () => void createWorkspaceTab());
+      $('#workspace-tab-list').addEventListener('click', (event) => {
+        const close = event.target.closest?.('[data-workspace-close]');
+        if (close) { void closeWorkspaceTab(close.dataset.workspaceClose); return; }
+        const tab = event.target.closest?.('[data-workspace-tab]');
+        if (tab) void activateWorkspaceTab(tab.dataset.workspaceTab);
+      });
+      $('#workspace-back').addEventListener('click', () => void moveWorkspaceHistory(-1));
+      $('#workspace-forward').addEventListener('click', () => void moveWorkspaceHistory(1));
+      $('#workspace-preview-toggle').addEventListener('click', () => toggleWorkspacePreview());
+      $('#workspace-preview-close').addEventListener('click', () => toggleWorkspacePreview(false));
+      $('#workspace-preview-open').addEventListener('click', openActiveNativeFile);
+      $('#workspace-preview-download').addEventListener('click', () => {
+        if (!state.activePreview) return;
+        if (state.activePreview.file) saveBlob(state.activePreview.file, state.activePreview.file.name);
+        else void downloadRecord(state.activePreview.record);
+      });
+      $('#details-header').addEventListener('click', (event) => {
+        const button = event.target.closest?.('[data-workspace-sort]');
+        if (!button) return;
+        const sort = button.dataset.workspaceSort;
+        if (!['name', 'date', 'type', 'size'].includes(sort)) return;
+        if (state.sortBy === sort) state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+        else { state.sortBy = sort; state.sortDir = 'asc'; }
+        render();
+      });
+    }
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local') return;
       if (changes.theme && ['system', 'light', 'dark'].includes(changes.theme.newValue)) {
@@ -3782,6 +4155,26 @@ let workspaceLaunch = null;
         void pasteClipboardIntoCurrentFolder();
         return;
       }
+      if (isWorkspaceWindow && !isEditable && !dialogOpen && (event.ctrlKey || event.metaKey) && key === 't') {
+        event.preventDefault();
+        void createWorkspaceTab();
+        return;
+      }
+      if (isWorkspaceWindow && !isEditable && !dialogOpen && (event.ctrlKey || event.metaKey) && key === 'w' && workspaceModel.tabs.length > 1) {
+        event.preventDefault();
+        void closeWorkspaceTab(workspaceModel.activeId);
+        return;
+      }
+      if (isWorkspaceWindow && !isEditable && !dialogOpen && event.altKey && key === 'arrowleft') {
+        event.preventDefault();
+        void moveWorkspaceHistory(-1);
+        return;
+      }
+      if (isWorkspaceWindow && !isEditable && !dialogOpen && event.altKey && key === 'arrowright') {
+        event.preventDefault();
+        void moveWorkspaceHistory(1);
+        return;
+      }
       if (event.key === '/' && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName) && !$('#preview-dialog').open) { event.preventDefault(); $('#search-input').focus(); }
       if (event.key === 'Escape' && !$('#preview-dialog').open && $('#search-input').value) { $('#search-input').value = ''; queueSearch(''); render(); }
     });
@@ -3792,6 +4185,7 @@ let workspaceLaunch = null;
     if (isWorkspaceWindow) {
       workspaceLaunch = await consumeWorkspaceLaunch(window.location.search, chrome.storage.session);
     }
+    setupWorkspaceLayout();
     bindEvents();
     updateTabs();
     await loadPreferences();
@@ -3813,7 +4207,17 @@ let workspaceLaunch = null;
     if (!state.root) setConnected(nativeAvailable, nativeAvailable ? 'Windows ready' : 'Not connected');
     if (!state.nativeMode) setNativeModeUI(false);
     if (workspaceLaunch) await restoreWorkspaceContext(workspaceLaunch);
-    if (isWorkspaceWindow) document.querySelector('h1').textContent = 'Your files';
+    if (isWorkspaceWindow) {
+      workspaceModel.rootId = state.rootId;
+      if (!workspaceModel.tabs.length) {
+        const initialTab = makeWorkspaceTab({ path: state.currentPath, view: state.view, query: $('#search-input').value, grid: state.grid });
+        workspaceModel.tabs = [initialTab];
+        workspaceModel.activeId = initialTab.id;
+      }
+      renderWorkspaceTabs();
+      updateWorkspaceNavigation();
+      updateWorkspacePreviewPane();
+    }
   }
 
   init().catch((error) => { console.error(error); toast('PocketFiles could not start.'); });

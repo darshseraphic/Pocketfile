@@ -117,7 +117,7 @@ jobs:
           git archive --format=zip "--output=$projectZip" HEAD
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $projectZip -PathType Leaf)) { throw 'Could not create the complete PocketFiles Windows release ZIP.' }
           $projectHash = (Get-FileHash -LiteralPath $projectZip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$projectHash  $(Split-Path -Leaf $projectZip)" | Set-Content "$projectZip.sha256" -Encoding ascii -Encoding ascii
+          "$projectHash  $(Split-Path -Leaf $projectZip)" | Set-Content "$projectZip.sha256" -Encoding ascii
 
           "PROJECT_ZIP=$projectZip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 

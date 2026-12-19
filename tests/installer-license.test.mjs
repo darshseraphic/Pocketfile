@@ -27,12 +27,17 @@ test('project uses the standard MIT license and contribution rules permit forks 
   assert.doesNotMatch(license, /All Rights Reserved|prior written permission|proprietary source-available/i);
 });
 
-test('Start.bat delegates the setup flow and does not require extension-ID copy/paste', () => {
+test('Start.bat runs the verbose, manual browser-guided setup without opening a browser', () => {
   assert.match(startBat, /Setup-PocketFiles\.ps1/);
-  assert.doesNotMatch(startBat, /set \/p "EXTENSION_ID=/i);
-  assert.match(setup, /Find-PocketFilesExtensionId/);
-  assert.match(setup, /extensions\.settings/);
-  assert.match(setup, /Start-Process -FilePath \$browserConfig\.Executable/);
+  assert.match(startBat, /-Verbose/);
+  assert.match(setup, /Have you enabled Developer mode/);
+  assert.match(setup, /ExtensionsPage/);
+  assert.match(setup, /press ENTER to continue/);
+  assert.match(setup, /Read-ConsoleInput/);
+  assert.match(setup, /Find-PocketFilesExtensionIds/);
+  assert.match(setup, /PocketFiles Extension ID/);
+  assert.match(setup, /WRONG ID/);
+  assert.doesNotMatch(setup, /Start-Process -FilePath \$browserConfig\.Executable/);
 });
 
 test('normal setup downloads a version-matched prebuilt host and verifies SHA-256', () => {
@@ -49,7 +54,7 @@ test('normal setup downloads a version-matched prebuilt host and verifies SHA-25
 test('normal prebuilt installation does not require a local .NET SDK', () => {
   assert.match(installer, /if \(\$PrebuiltHostPath\)/);
   assert.match(installer, /else \{\s*\$dotnet = Get-Command dotnet/);
-  assert.match(setup, /did not require a local \.NET SDK/i);
+  assert.match(setup, /No \.NET SDK, \.NET runtime, Node\.js, Git, or NuGet setup is required/i);
 });
 
 test('tagged Windows release workflow publishes a self-contained host, checksum, and optional signature', () => {
@@ -61,7 +66,8 @@ test('tagged Windows release workflow publishes a self-contained host, checksum,
   assert.match(releaseWorkflow, /Get-FileHash/);
   assert.match(releaseWorkflow, /POCKETFILES_SIGNING_PFX_BASE64/);
   assert.match(releaseWorkflow, /softprops\/action-gh-release/);
-  assert.equal(app.version, '1.3.1');
+  assert.doesNotMatch(releaseWorkflow, /-Encoding ascii -Encoding ascii/);
+  assert.equal(app.version, '1.4.5');
 });
 
 test('user documentation explains the one unavoidable browser confirmation and the MIT terms', () => {
@@ -69,7 +75,8 @@ test('user documentation explains the one unavoidable browser confirmation and t
   assert.match(readme, /one-time browser confirmation/);
   assert.match(readme, /MIT License/);
   assert.match(guide, /Developer mode/);
-  assert.match(guide, /detects the extension ID from the browser profile automatically/);
+  assert.match(guide, /enter the 32-character Extension ID/i);
+  assert.match(guide, /does not open the browser automatically/i);
   assert.match(guide, /You do \*\*not\*\* need Git, Node\.js, the \.NET SDK/);
   assert.match(publicSite, /run <code>Start\.bat<\/code>/i);
   assert.doesNotMatch(publicSite, /Desktop Bridge/);

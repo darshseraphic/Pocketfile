@@ -1,3 +1,114 @@
+## 1.4.5 - 2026-12-19
+
+### Fixed
+- Replace PowerShell `Read-Host` prompts in the guided installer with direct interactive console input so Enter and extension-ID entry are handled in the same terminal window.
+- Remove all automatic browser-launch behavior from the guided setup path; Chrome and Edge extension pages are displayed as URLs for the user to open manually.
+- Make the Load unpacked step explicitly wait for Enter, with repeat-instructions and quit options, before advancing to the Extension ID prompt.
+- Ensure the Extension ID prompt is always reached after the user confirms Load unpacked, even when Chromium profile metadata is temporarily unavailable.
+- Retry malformed and mismatched Extension IDs with a clear WRONG ID message; automatically verify against the exact loaded project folder whenever browser profile data is readable.
+- Add a manual visual-confirmation fallback only when browser profile metadata cannot be inspected.
+- Print the full Start.bat and PowerShell setup paths and enforce a matching 1.4.5 manifest/setup-script version to expose stale or mixed installation files.
+
+### Installer
+- Rework Start.bat with a 1.4.5 banner, selected browser, project path, and explicit no-auto-launch instructions.
+- Keep dependency checks verbose and retain the precompiled Native Host installation path without requiring the .NET SDK for end users.
+- Improve diagnostics for redirected or unavailable console input.
+
+### Validation
+- Add guided-installer regression tests for prompt ordering, interactive input, no browser auto-launch, version consistency, and Extension ID retry behavior.
+
+# Changelog
+
+## 1.4.4 - 2026-12-19
+
+### Guided Windows setup
+- Rework `Start.bat` into a verbose, step-by-step Windows setup entry point for Chrome and Edge.
+- Check 64-bit Windows, PowerShell 5.1+, browser availability, ZIP extraction support, current-user Registry access, and secure HTTPS prerequisites before setup.
+- Offer to install the selected browser through `winget` when it is not detected and `winget` is available.
+- Explicitly confirm Developer mode and that the PocketFiles release ZIP has been extracted.
+- Print `chrome://extensions/` or `edge://extensions/` and the exact **Load unpacked** instructions without automatically opening a browser window.
+- Ask the user to enter the 32-character extension ID and verify it against the browser profile entry in either Preferences or Secure Preferences whose loaded path matches the exact PocketFiles project folder.
+- Reject malformed, incorrect, or unverified IDs and request the ID again; support non-default browser User Data folders.
+- Pass `-Verbose` from `Start.bat` so prerequisite checks, profile discovery, download verification, and installation steps are visible.
+- Keep normal installation based on the precompiled self-contained Native Host; .NET SDK, NuGet, Git, and Node.js remain developer-only dependencies.
+
+### Release workflow reliability
+- Remove a duplicated `-Encoding ascii` parameter from the Windows release checksum step.
+
+### Documentation and tests
+- Update README, user guide, public installation page, and Native Host setup documentation for the new interactive flow.
+- Add installer-contract coverage for Developer mode confirmation, archive extraction confirmation, manual Load unpacked instructions, extension-ID verification/retry, verbose checks, and the no-auto-open behavior.
+- Align extension and package metadata at 1.4.4.
+- No Native Messaging protocol, native host source, or database schema changes.
+
+## 1.4.3 - 2026-12-19
+
+### Workspace visual polish
+- Replace the previous Settings placeholder gear with a cleaner three-slider/tuning icon that better matches the compact workspace action cluster. Settings remains disabled until its functionality is implemented.
+- Restyle scrollbars in the file list, folder tree, preview content, and properties content with a slim 6px track, rounded thumb, and subtle theme-aware colors.
+- Keep scrollbar thumbs visually quiet while idle; reveal them on hover or keyboard focus, with a clearer hover state for precise scrolling.
+- Apply matching scrollbar behavior in light and dark themes without changing scroll container behavior or pagination.
+
+### Release metadata
+- Align extension and package versions at 1.4.3.
+- No Native Host, Native Messaging protocol, or database schema changes. Reload the extension; Start.bat is not required.
+
+## 1.4.2 - 2026-12-19
+
+### Workspace header and navigation
+- Move the compact workspace search field into the top action row so it no longer collides with the full-screen, Settings placeholder, or theme controls.
+- Keep search mode and scope controls in the command bar, preserving Names / Names + content and browser discovery controls.
+- Add a disabled Settings button placeholder beside the workspace display and theme controls for a future settings implementation.
+- Match the folder navigation sidebar background to the main content surface in both light and dark themes.
+
+### Full-screen window lifecycle
+- Close the source Chrome side panel after the dedicated workspace window opens, preventing the old compact side-panel UI from remaining visible behind the workspace.
+- Require Chrome 141 or newer for the Side Panel close API used by the workspace transition.
+- Reopen the source side panel through the existing return-to-panel action.
+
+### Refresh behavior
+- Refresh the active directory from the provider, rebuild the workspace folder tree, and synchronize the selected path.
+- Re-run the current search after refreshing the underlying folder data.
+- Refresh browser Recent and Favorites records when those views are active.
+
+### Release metadata
+- Align extension and package versions at 1.4.2.
+- No Native Host, native messaging protocol, or database schema changes. Reload the extension; Start.bat is not required.
+
+## 1.4.1 - 2026-12-19
+
+### Explorer-style workspace polish
+- Rework the full-screen window to more closely follow the supplied File Explorer reference: top-level folder tabs, Back/Forward/Up/Refresh controls, breadcrumb address, search, command toolbar, left navigation tree, Details list, optional Preview pane, and status footer.
+- Move the existing Refresh control into the navigation row beside Back, Forward, and Up; remove an unused duplicate Up control.
+- Make Details headers sortable by Name, Date modified, Type, and Size, with direction indicators and keyboard focus styling. Sorting applies to records currently loaded by the active provider; pagination remains provider-driven.
+- Preserve independent tab paths, search text, view, sort settings, and navigation history within the connected root.
+- Clear stale preview content when switching tabs or changing the active location.
+- Preserve browser Recent and Favorites when opening or restoring the full-screen workspace; Windows native mode continues to focus on the connected-folder view.
+- Populate the folder tree, file list, metadata, and Preview pane only from real provider results. Demo-only records are not included.
+
+### Release metadata
+- Align extension, package, UI badge, and installer banner at version 1.4.1.
+- No C# Native Host or Native Messaging protocol changes. Reload the extension; `Start.bat` is not required for this UI update.
+
+## 1.4.0 - 2026-12-19
+
+### Explorer-inspired full-screen workspace
+- Rework the full-screen window to follow the supplied Explorer-style reference: compact top tab strip, folder history controls, breadcrumb address bar, provider-aware search, and a command toolbar.
+- Add multiple workspace tabs. Each tab stores its own current relative path, view, search query, grid/details preference, and Back/Forward navigation history while sharing the active connected provider root.
+- Reorganize the left navigation into Quick access views and the connected-root folder tree. The tree continues to load only real immediate subfolders through the active provider; it does not show fabricated drives or sample folders.
+- Add an optional right-side Preview pane that reuses the existing native/browser file-reading path and displays actual selected file content when supported.
+- Keep the main Details view populated from provider records, including real modification timestamps, file types, and file sizes. Folder aggregate sizes remain blank to avoid recursive size scans.
+- Keep grid view, selection, native operations, browser fallback, search modes, and the compact side-panel layout intact.
+
+### Navigation and accessibility
+- Add Back, Forward, Up, Refresh, New tab, Close tab, and Preview controls for the full-screen workspace.
+- Add Ctrl+T, Ctrl+W, Alt+Left, and Alt+Right workspace shortcuts.
+- Preserve the original compact side-panel UI; workspace-specific layout moves existing live controls rather than duplicating business logic.
+
+### Release metadata
+- Align extension, package, and visible UI version at 1.4.0.
+- No Windows Native Host or Native Messaging protocol changes are required.
+
 ## 1.3.1 - 2026-12-19
 
 ### Fixed
@@ -128,8 +239,6 @@
 ### Documentation and tests
 - Document provider isolation, the v5 non-destructive migration, and the updated installation flow.
 - Add regression coverage for native-mode lazy loading, provider-scoped preferences, migration markers, and installer validation/rollback.
-
-# Changelog
 
 ## 0.8.5
 

@@ -18,11 +18,11 @@ const [manifestText, packageText, html, startBat, hostOperations, readme, guide,
 const manifest = JSON.parse(manifestText);
 const packageJson = JSON.parse(packageText);
 
-test('1.3.1 extension metadata is aligned while the unchanged native host remains compatible', () => {
-  assert.equal(manifest.version, '1.3.1');
-  assert.equal(packageJson.version, '1.3.1');
-  assert.match(html, /class="version-pill">1\.3\.1</);
-  assert.match(startBat, /POCKETFILES 1\.3\.1 - QUICK SETUP/);
+test('1.4.5 extension metadata is aligned while the unchanged native host remains compatible', () => {
+  assert.equal(manifest.version, '1.4.5');
+  assert.equal(packageJson.version, '1.4.5');
+  assert.match(html, /class="version-pill">1\.4\.5</);
+  assert.match(startBat, /PocketFiles 1\.4\.5 - Guided Setup/);
   assert.match(hostOperations, /hostVersion = "1\.0\.0"/);
   assert.match(hostOperations, /protocolVersion = ProtocolVersion/);
   assert.match(hostOperations, /ProtocolVersion = 2/);

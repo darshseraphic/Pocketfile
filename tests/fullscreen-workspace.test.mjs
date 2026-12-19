@@ -37,10 +37,13 @@ test('workspace launch state sanitizes path, provider, view, grid, and search te
   });
 });
 
-test('workspace launch always uses the All files view for the Windows provider', () => {
-  const normalized = normalizeWorkspaceLaunch({ provider: 'windows', view: 'favorites' });
-  assert.equal(normalized.provider, 'windows');
-  assert.equal(normalized.view, 'all');
+test('workspace launch keeps Windows on the connected-folder view and preserves browser Recent/Favorites', () => {
+  const windows = normalizeWorkspaceLaunch({ provider: 'windows', view: 'favorites' });
+  const browser = normalizeWorkspaceLaunch({ provider: 'browser', view: 'recent' });
+  assert.equal(windows.provider, 'windows');
+  assert.equal(windows.view, 'all');
+  assert.equal(browser.provider, 'browser');
+  assert.equal(browser.view, 'recent');
 });
 
 test('workspace URL contains only an opaque one-time launch token, not file paths or search text', () => {
@@ -85,20 +88,37 @@ test('workspace launch key rejects arbitrary storage identifiers', () => {
   assert.throws(() => workspaceLaunchStorageKey('../../prefs'), TypeError);
 });
 
-test('side panel exposes the full-screen control beside the theme button', async () => {
+test('workspace top bar aligns compact search, display controls, theme, and future settings', async () => {
   const html = await read('sidepanel.html');
-  const topActions = html.slice(html.indexOf('<div class="top-actions">'), html.indexOf('</div>', html.indexOf('<div class="top-actions">')));
-  assert.ok(topActions.indexOf('id="workspace-toggle"') >= 0);
-  assert.ok(topActions.indexOf('id="theme-toggle"') > topActions.indexOf('id="workspace-toggle"'));
+  const start = html.indexOf('<div class="top-actions">');
+  const end = html.indexOf('</header>', start);
+  const topActions = html.slice(start, end);
+  assert.ok(topActions.indexOf('id="workspace-search-slot"') >= 0);
+  assert.ok(topActions.indexOf('id="workspace-toggle"') > topActions.indexOf('id="workspace-search-slot"'));
+  assert.ok(topActions.indexOf('id="workspace-settings-button"') > topActions.indexOf('id="workspace-toggle"'));
+  assert.ok(topActions.indexOf('id="theme-toggle"') > topActions.indexOf('id="workspace-settings-button"'));
+  assert.match(topActions, /id="workspace-settings-button"[\s\S]*?disabled hidden/);
 });
 
-test('full-screen workspace opens a fullscreen popup and can return to the source side panel', async () => {
+test('workspace search options move into the command bar and sidebar matches the main surface', async () => {
   const panel = await read('sidepanel.js');
+  const css = await read('sidepanel.css');
+  assert.match(panel, /\$\('#workspace-search-slot'\)\.append\(searchSection\)/);
+  assert.match(panel, /\$\('.workspace-command-end'\)\.prepend\(searchMetaControls\)/);
+  assert.match(css, /workspace-search-slot \.search-box[^}]*height: 29px/);
+  assert.match(css, /workspace-sidebar \{[^}]*background: var\(--surface\)/);
+});
+
+test('full-screen workspace closes the source side panel and can return to it', async () => {
+  const panel = await read('sidepanel.js');
+  const manifest = JSON.parse(await read('manifest.json'));
   assert.match(panel, /chrome\.windows\.create\([\s\S]*?type: 'popup',[\s\S]*?state: 'fullscreen'/);
+  assert.match(panel, /chrome\.sidePanel\.close\(\{ windowId: sourceWindow\.id \}\)/);
   assert.match(panel, /chrome\.sidePanel\.open\(\{ windowId: sourceWindowId \}\)/);
   assert.match(panel, /chrome\.windows\.remove\(currentWindow\.id\)/);
   assert.match(panel, /chrome\.storage\.session\.set/);
   assert.match(panel, /consumeWorkspaceLaunch\(window\.location\.search, chrome\.storage\.session\)/);
+  assert.equal(manifest.minimum_chrome_version, '141');
 });
 
 test('workspace mode has a desktop navigation layout and preserves a compact side panel', async () => {
@@ -110,4 +130,18 @@ test('workspace mode has a desktop navigation layout and preserves a compact sid
   assert.match(css, /grid-template-areas:[\s\S]*"intro intro"[\s\S]*"nav search"[\s\S]*"nav browser"/);
   assert.match(css, /@media \(max-width: 560px\)/);
   assert.match(html, /class="workspace-nav-label">Library/);
+});
+
+
+test('workspace Refresh reloads the live folder, rebuilds the folder tree, and reruns an active query', async () => {
+  const panel = await read('sidepanel.js');
+  const start = panel.indexOf('  async function refreshIndex() {');
+  const end = panel.indexOf('\n  async function resolveCurrentDirectory', start);
+  const refresh = panel.slice(start, end);
+  assert.ok(start >= 0 && end > start, 'refreshIndex implementation should exist');
+  assert.match(refresh, /loadCurrentDirectoryPage\(\{ reset: true, quiet: true \}\)/);
+  assert.match(refresh, /resetFolderTree\(\)/);
+  assert.match(refresh, /syncFolderTreeToCurrentPath\(\)/);
+  assert.match(refresh, /if \(query\) queueSearch\(query\)/);
+  assert.match(refresh, /loadDirectorySurface\(\{ force: true \}\)/);
 });

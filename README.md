@@ -32,7 +32,7 @@ PocketFiles has two layouts:
 
 **Compact side panel** — a narrow workspace opened from the browser toolbar. It provides folder navigation, search, list/grid display, selection, and file actions without leaving the current browser tab.
 
-**Full-screen workspace** — a dedicated app-style browser window with more room for file management. Its left side contains All files, Recent, Favorites, and an expandable folder tree rooted at the connected folder. The main pane displays the current folder's contents. Details view is the default and shows **Name**, **Date modified**, **Type**, and **Size**; grid view remains available.
+**Full-screen workspace** — a dedicated app-style browser window with more room for file management. Its left side contains the views supported by the active provider (Windows native mode focuses on the connected folder; browser mode also provides Recent and Favorites) and an expandable folder tree rooted at the connected folder. The tab strip supports multiple locations within the connected root. The navigation row provides Back, Forward, Up, Refresh, breadcrumbs, and provider-aware search. The command bar exposes the existing folder and file actions. Details headers sort the records currently loaded by Name, Date modified, Type, or Size; subsequent provider pages are merged into the loaded set and sorted again. The main pane displays real provider records; Details view is the default and shows **Name**, **Date modified** (including time), **Type**, and **Size**, while grid view remains available. An optional right-side Preview pane renders the selected file through the existing Windows-native or browser file-reading path.
 
 ```text
 ┌────────────────────────────── POCKETFILES ──────────────────────────────┐
@@ -49,7 +49,7 @@ PocketFiles has two layouts:
 └───────────────────────┴────────────────────────────────────────────────┘
 ```
 
-The illustration is a layout guide, not an application screenshot. The folder tree contains folders and expands on demand; files appear in the main pane. Folder sizes are left blank in Details view because calculating aggregate sizes would require recursively walking each folder during ordinary browsing.
+The illustration is a layout guide, not an application screenshot. The folder tree contains only real folders returned by the selected provider and expands on demand; files appear in the main pane. The demo reference includes sample records only to communicate layout; PocketFiles does not ship those records. Folder sizes are left blank in Details view, matching Explorer conventions and avoiding expensive recursive size calculations during ordinary browsing.
 
 ## Who is it for?
 
@@ -110,7 +110,7 @@ Windows Search queries the local `SystemIndex` catalogue through the Windows Sea
 
 ## What is its current status?
 
-The source tree in this repository is **PocketFiles 1.3.1**. It includes the Windows native provider, browser folder provider, native file workflows, compact side panel, full-screen workspace, expandable folder tree, and Explorer-style Details view. A tagged Windows release publishes two ready-to-use assets: `PocketFiles-1.3.1-Windows.zip` (the complete extension folder, including `Start.bat`) and `PocketFiles.NativeHost-win-x64.zip` (the precompiled self-contained Native Host). Each asset has a companion SHA-256 file.
+The source tree in this repository is **PocketFiles 1.4.5**. It includes the Windows native provider, browser folder provider, native file workflows, compact side panel, and full-screen Explorer-style workspace with expandable folder navigation, Details view, independent tabs, navigation history, and an optional live Preview pane. The latest workspace polish adds a compact sliders-style Settings placeholder and subtle, theme-aware scrollbars for the file list, folder tree, preview, and properties panes. A tagged Windows release publishes two ready-to-use assets: `PocketFiles-1.4.5-Windows.zip` (the complete extension folder, including `Start.bat`) and `PocketFiles.NativeHost-win-x64.zip` (the precompiled self-contained Native Host). Each asset has a companion SHA-256 file.
 
 The repository separates cross-platform JavaScript regression tests from Windows-native build and installer validation. The JavaScript suite checks UI/provider behavior and source-level integration contracts. The Windows suite publishes the C# Native Host with the .NET 10 SDK and executes the PowerShell installer in an isolated per-run registry location. Normal users install a precompiled host from the versioned GitHub Release and do not need the .NET SDK. Neither automated suite replaces final interactive verification in Chrome or Edge.
 
@@ -138,7 +138,7 @@ Windows native mode does not load the browser indexer or open its IndexedDB cata
 ### For normal use
 
 - Windows 10 or Windows 11, 64-bit, for Windows native mode.
-- A current desktop version of Chrome or Microsoft Edge with Manifest V3 support.
+- Google Chrome 141 or later for the full-screen workspace transition (the release uses `chrome.sidePanel.close`). The Manifest V3 extension and native provider are designed for desktop Chromium browsers; Edge should be tested against its exposed Side Panel API version.
 - The PocketFiles release ZIP extracted to a folder you can keep in place.
 - Internet access on first native setup so `Start.bat` can download the precompiled Native Host release asset and its SHA-256 checksum.
 
@@ -146,7 +146,7 @@ You do **not** need Git, Node.js, the .NET SDK, or a separate .NET runtime to in
 
 ### One browser-required action
 
-For this repository's unpacked-extension distribution, Chrome or Edge requires the user to enable Developer mode and choose **Load unpacked** once. `Start.bat` opens the correct extensions page, tells you exactly which folder to select, and then detects the extension ID from the browser profile automatically. You do not need to copy or type the 32-character ID in the normal flow.
+For this repository's unpacked-extension distribution, Chrome or Edge requires the user to enable Developer mode and choose **Load unpacked** once. `Start.bat` displays the correct extensions-page address without opening the browser automatically. It asks you to confirm Developer mode, confirm that the ZIP is extracted, and follow the Load unpacked steps. You then enter the 32-character extension ID; setup validates it against the browser profile entry (Preferences or Secure Preferences) for the exact PocketFiles folder and asks again if it is invalid or does not match.
 
 This one-time browser confirmation cannot be silently bypassed by a generic local installer on unmanaged Windows. For a fully one-click browser extension installation, PocketFiles must be published through the Chrome Web Store (or deployed through a managed enterprise extension policy). See the [Chrome distribution documentation](https://developer.chrome.com/docs/extensions/how-to/distribute).
 
@@ -166,18 +166,20 @@ The .NET SDK is a development/test dependency only. It is not needed by users in
 1. Download the latest `PocketFiles-<version>-Windows.zip` asset from the [GitHub Releases page](https://github.com/darshseraphic/Pocketfile/releases) (or use **Code → Download ZIP** for a development snapshot).
 2. Extract the ZIP to a stable folder. Do not move the folder after loading it into the browser.
 3. Double-click `Start.bat` and choose Chrome or Edge.
-4. On first install, `Start.bat` opens the browser's extensions page. Enable **Developer mode**, click **Load unpacked**, and select the extracted PocketFiles project folder — the one containing `manifest.json`.
-5. Return to the setup window and press Enter. The script reads the extension ID from the selected browser profile, downloads the precompiled version-matched Native Host, verifies its SHA-256 checksum, and registers the host for the current Windows user.
-6. Reload PocketFiles on the extensions page and open its side panel.
-7. In PocketFiles, click **Connect folder** and choose a Windows folder.
+4. In the setup window, confirm that Developer mode is enabled. The script prints `chrome://extensions/` or `edge://extensions/` but does not open a browser window automatically.
+5. Confirm that the ZIP was extracted. On the browser extensions page, enable **Developer mode**, click **Load unpacked**, select the extracted PocketFiles project folder containing `manifest.json`, and return to setup.
+6. Enter the extension ID shown on the PocketFiles extension card. Setup checks that it is exactly 32 characters and matches the extension loaded from this exact project folder; an incorrect ID is rejected and requested again.
+7. Setup downloads the precompiled version-matched Native Host, verifies its SHA-256 checksum and signature status, and registers the host for the current Windows user.
+8. Manually return to the browser extensions page, click **Reload** on PocketFiles, and open its side panel.
+9. In PocketFiles, click **Connect folder** and choose a Windows folder.
 
-For an existing unpacked installation loaded from this exact project path, `Start.bat` detects the extension ID and skips the browser-loading prompt. For Edge, run `Start.bat Edge`; for Chrome, run `Start.bat Chrome`.
+For an existing unpacked installation loaded from this exact project path, enter its displayed extension ID when prompted; setup validates it against the browser profile and proceeds without asking you to load the extension again. For Edge, run `Start.bat Edge`; for Chrome, run `Start.bat Chrome`.
 
 The Native Host executable is installed into a unique versioned directory under `native-host/windows/publish/releases` in the extracted project folder, and the Native Messaging registration is written under the current user's `HKCU` registry hive. The installer normally does not require administrator privileges. It installs into a unique versioned directory and updates the registered manifest only after the executable has been verified, preserving any previous working registration if installation fails.
 
 ### If you downloaded a development snapshot before the matching release asset exists
 
-The normal installer expects the precompiled asset named `PocketFiles.NativeHost-win-x64.zip` on the GitHub Release matching the version in `manifest.json`. If that version has not been published yet, `Start.bat` offers a source-build fallback only when the .NET 10 SDK is already installed. Contributors can also explicitly build the host:
+The normal installer expects the precompiled asset named `PocketFiles.NativeHost-win-x64.zip` on the GitHub Release matching the version in `manifest.json`. If that version has not been published yet, setup stops with an actionable message; it does not install developer tools or compile from source for an end user. Contributors can explicitly build the host:
 
 ```powershell
 .\native-host\windows\Install-NativeHost.ps1 -ExtensionId YOUR_EXTENSION_ID -Browser Chrome -BuildFromSource
@@ -198,7 +200,7 @@ If the native host is unavailable or you prefer browser-managed access, choose *
 
 There are **no user-configurable API keys, cloud accounts, `.env` files, or required runtime environment variables**. PocketFiles works against folders you select and local Windows/browser services.
 
-During first-time setup, `Start.bat` asks which browser to configure. It opens that browser's extensions page if PocketFiles is not already loaded from the current project folder. After you choose **Load unpacked**, the setup script detects the extension ID from the browser profile; manual ID entry is only a fallback for unusual or locked-down browser profiles.
+During setup, `Start.bat` asks which browser to configure and runs dependency checks in verbose mode. It prints the selected extensions-page URL but never opens the browser automatically. You confirm Developer mode and extraction, follow the Load unpacked steps yourself, and enter the extension ID. Setup verifies that ID against the browser's stored extension path for the exact PocketFiles folder; a wrong or unverified ID is rejected and requested again.
 
 The setup script downloads the precompiled Native Host asset that matches the project version from the public GitHub Release and checks its SHA-256 checksum before installation. It does not install the .NET SDK or run NuGet restore during a normal user installation. Contributors can use `-BuildFromSource`, which requires .NET 10 SDK and NuGet access.
 
@@ -218,7 +220,7 @@ The native host stores approved Windows roots for the current user in `%LOCALAPP
 |---|---|
 | `manifest.json` | Manifest V3 metadata, permissions, icons, side-panel entry point, and minimum Chrome version. |
 | `sidepanel.html`, `sidepanel.css`, `sidepanel.js` | Main UI, layout, event handling, provider orchestration, and file views. |
-| `display-mode.js`, `workspace-mode.js` | Selects compact-panel or full-screen workspace layout and transfers validated one-time workspace state. |
+| `display-mode.js`, `workspace-mode.js` | Selects compact-panel or full-screen workspace layout and transfers validated one-time workspace state; workspace tabs and navigation history are maintained in the full-screen window. |
 | `background.js` | Configures the extension action to open the side panel. |
 | `file-provider.js` | Provider registry and active-provider selection. |
 | `native-bridge.js` | Native Messaging connection, handshake, capability detection, request correlation, timeout, and cancellation. |
@@ -229,7 +231,7 @@ The native host stores approved Windows roots for the current user in `%LOCALAPP
 | `native-host/windows/WindowsSearchClient.cs`, `SearchInterop.cs` | Windows Search query generation and OLE DB interop. |
 | `native-host/windows/WindowsFileOperations.cs`, `WindowsFileManagement.cs`, `NativeClipboard.cs` | Metadata, open/run/reveal, reads, clipboard, ZIP, upload, and file-management operations. |
 | `native-host/windows/RootManager.cs`, `ApprovedPathResolver.cs` | Approved-root registration and path-boundary enforcement. |
-| `Start.bat`, `Setup-PocketFiles.ps1` | One-command bootstrap: opens the browser extension page when needed, detects the loaded extension ID, downloads and verifies the prebuilt Windows host, and registers it. |
+| `Start.bat`, `Setup-PocketFiles.ps1` | Guided bootstrap: verbose prerequisite checks, Developer mode and extraction confirmation, manual Load unpacked instructions, extension-ID verification, prebuilt host download, and Native Messaging registration. |
 | `Setup-PocketFiles.ps1` | Guided one-command setup, browser-profile extension-ID discovery, prebuilt host download, and checksum verification. |
 | `native-host/windows/Install-NativeHost.ps1`, `Uninstall-NativeHost.ps1` | Native Host registration, versioned installation, rollback, and removal. |
 | `index-db.js`, `indexer.js`, `search-worker.js` | Browser-mode IndexedDB catalogue, directory discovery, and local name/path search. Loaded on demand in browser mode. |
@@ -263,7 +265,7 @@ npm test
 
 `node scripts/test-js.mjs` (and `npm run test:js`) covers JavaScript behavior and source-level contracts only. It does **not** compile C# or execute the PowerShell installer. The native test harness requires Windows, Windows PowerShell 5.1 or PowerShell 7, and the .NET 10 SDK. It parses the installer scripts, publishes the C# host, runs `Install-NativeHost.ps1` in a test mode that writes to a temporary directory and a unique `HKCU\Software\PocketFiles\InstallerTests` key, verifies the generated executable/manifest/registry mapping, checks invalid inputs, and confirms that the real Chrome registration is unchanged. Test artifacts and the isolated registry key are removed afterward.
 
-`npm test` orchestrates both layers and intentionally reports a failure on non-Windows systems after the JavaScript tests, because the complete native checks cannot run there. GitHub Actions runs the JavaScript suite on Linux and the complete suite on `windows-latest` with .NET 10. After automated tests pass, use [RELEASE-1.3.1-CHECKLIST.md](RELEASE-1.3.1-CHECKLIST.md) for interactive verification of the folder tree, Details view, native browsing, and the rest of the user workflow in Chrome or Edge.
+`npm test` orchestrates both layers and intentionally reports a failure on non-Windows systems after the JavaScript tests, because the complete native checks cannot run there. GitHub Actions runs the JavaScript suite on Linux and the complete suite on `windows-latest` with .NET 10. After automated tests pass, use [RELEASE-1.4.5-CHECKLIST.md](RELEASE-1.4.5-CHECKLIST.md) for interactive verification of the folder tree, Details view, native browsing, and the rest of the user workflow in Chrome or Edge.
 
 ## How can I contribute or report bugs?
 
