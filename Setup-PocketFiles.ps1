@@ -447,36 +447,62 @@ function Read-VerifiedExtensionId($Configuration) {
     }
 }
 
-function Get-OfficialNativeHost([string]$Version) {
-    $localPrebuilt = Join-Path $ProjectRoot 'native-host\windows\prebuilt\PocketFiles.NativeHost.exe'
-    if (Test-Path -LiteralPath $localPrebuilt -PathType Leaf) {
-        Write-Host 'Using the bundled precompiled Native Host.' -ForegroundColor Green
-        return $localPrebuilt
+function Test-TrustedNativeHostSignature([string]$Path, [string]$Source) {
+    try {
+        $signature = Get-AuthenticodeSignature -FilePath $Path -ErrorAction Stop
+    } catch {
+        Write-Warning "Ignoring $Source because its Authenticode signature could not be checked: $($_.Exception.Message)"
+        return $false
     }
 
-    # PocketFiles 1.4.5 does not change the Native Messaging host or protocol.
-    # This project package includes the matching self-contained host output from
-    # the existing 1.0.0 host baseline, so prefer that local build when present.
-    # Keep this version-gated: later releases must publish/use their own host if
-    # native-host code or the messaging protocol changes.
+    if ($signature.Status -eq 'Valid') {
+        $expectedThumbprint = [string]$script:ExpectedPublisherThumbprint
+        $actualThumbprint = [string]$signature.SignerCertificate.Thumbprint
+        if ($expectedThumbprint -and $actualThumbprint -and
+            [string]::Equals($actualThumbprint, $expectedThumbprint, [StringComparison]::OrdinalIgnoreCase)) {
+            Write-Host ("[OK] Trusted Authenticode signature verified for {0}: {1}" -f $Source, $signature.SignerCertificate.Subject) -ForegroundColor Green
+            return $true
+        }
+
+        Write-Warning ("Ignoring {0}; it is signed by a different publisher certificate than the verified PocketFiles setup script." -f $Source)
+        return $false
+    }
+
+    Write-Warning ("Ignoring {0}; Authenticode status is '{1}'. PocketFiles will not install an unsigned or untrusted Native Host." -f $Source, $signature.Status)
+    return $false
+}
+
+function Get-OfficialNativeHost([string]$Version) {
+    # Local prebuilt files are only a cache. They must pass the same Windows
+    # trust verification as release downloads; a local unsigned build is never
+    # accepted as a way around release signing.
+    $localCandidates = New-Object System.Collections.Generic.List[string]
+    $localPrebuilt = Join-Path $ProjectRoot 'native-host\windows\prebuilt\PocketFiles.NativeHost.exe'
+    if (Test-Path -LiteralPath $localPrebuilt -PathType Leaf) {
+        $localCandidates.Add($localPrebuilt)
+    }
+
+    # Retain compatibility with an existing install folder that may contain a
+    # previously downloaded version. Select the newest candidate only after its
+    # signature is checked; unsigned and invalid files are skipped.
     if ($Version -eq '1.4.5') {
         $bundledReleaseRoot = Join-Path $ProjectRoot 'native-host\windows\publish\releases'
         if (Test-Path -LiteralPath $bundledReleaseRoot -PathType Container) {
-            $bundledReleaseHost = Get-ChildItem -LiteralPath $bundledReleaseRoot -Filter 'PocketFiles.NativeHost.exe' -File -Recurse -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTime -Descending |
-                Select-Object -First 1
-            if ($bundledReleaseHost) {
-                Write-Host 'Using the bundled self-contained Native Host build for PocketFiles 1.4.5.' -ForegroundColor Green
-                Write-Verbose "Bundled Native Host: $($bundledReleaseHost.FullName)"
-                return $bundledReleaseHost.FullName
-            }
+            $releaseCandidates = @(Get-ChildItem -LiteralPath $bundledReleaseRoot -Filter 'PocketFiles.NativeHost.exe' -File -Recurse -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending)
+            foreach ($candidate in $releaseCandidates) { $localCandidates.Add($candidate.FullName) }
         }
 
         $bundledPublishHost = Join-Path $ProjectRoot 'native-host\windows\publish\PocketFiles.NativeHost.exe'
         if (Test-Path -LiteralPath $bundledPublishHost -PathType Leaf) {
-            Write-Host 'Using the bundled self-contained Native Host build for PocketFiles 1.4.5.' -ForegroundColor Green
-            Write-Verbose "Bundled Native Host: $bundledPublishHost"
-            return $bundledPublishHost
+            $localCandidates.Add($bundledPublishHost)
+        }
+    }
+
+    foreach ($candidatePath in $localCandidates) {
+        if (Test-TrustedNativeHostSignature -Path $candidatePath -Source 'local Native Host') {
+            Write-Host 'Using the trusted local Native Host.' -ForegroundColor Green
+            return $candidatePath
         }
     }
 
@@ -512,16 +538,8 @@ function Get-OfficialNativeHost([string]$Version) {
         $hostFile = Get-ChildItem -LiteralPath $extractPath -Filter 'PocketFiles.NativeHost.exe' -File -Recurse | Select-Object -First 1
         if (-not $hostFile) { throw 'The downloaded release archive does not contain PocketFiles.NativeHost.exe.' }
 
-        $signature = Get-AuthenticodeSignature -FilePath $hostFile.FullName
-        if ($signature.Status -eq 'Valid') {
-            Write-Host ("[OK] Windows code signature verified: {0}" -f $signature.SignerCertificate.Subject) -ForegroundColor Green
-        } elseif ($signature.Status -eq 'NotSigned') {
-            Write-Warning 'This release binary is not Authenticode-signed. Its SHA-256 checksum passed, but Windows cannot independently verify the publisher identity.'
-            if (-not (Read-YesNo 'Continue with this checksum-verified but unsigned binary?')) {
-                throw 'Setup cancelled because the Native Host is unsigned.'
-            }
-        } else {
-            throw ("The Native Host executable has an invalid or untrusted Authenticode signature ({0}). Installation was stopped." -f $signature.Status)
+        if (-not (Test-TrustedNativeHostSignature -Path $hostFile.FullName -Source 'downloaded Native Host')) {
+            throw 'Setup refused to install the Native Host because it is unsigned, untrusted, or signed by a different publisher than the setup script. Download a correctly signed release from the official PocketFiles GitHub Releases page.'
         }
         return $hostFile.FullName
     } catch {
@@ -539,6 +557,17 @@ try {
     Write-Host "Setup script: $PSCommandPath"
     Write-Host "Setup script version: $SetupVersion"
     Write-Host 'Setup is interactive and verbose. It will not open Chrome or Edge automatically.' -ForegroundColor Gray
+
+    # The release pipeline signs this canonical installer. Refuse to run a
+    # modified, unsigned, or untrusted copy before it touches browser profiles,
+    # downloads executable code, or writes Native Messaging registration.
+    $setupSignature = Get-AuthenticodeSignature -FilePath $PSCommandPath -ErrorAction Stop
+    if ($setupSignature.Status -ne 'Valid') {
+        throw ("Setup-PocketFiles.ps1 is not signed by a Windows-trusted publisher (status: {0}). Download the signed PocketFiles release; unsigned or modified setup scripts are not supported." -f $setupSignature.Status)
+    }
+    $script:ExpectedPublisherThumbprint = [string]$setupSignature.SignerCertificate.Thumbprint
+    if ([string]::IsNullOrWhiteSpace($script:ExpectedPublisherThumbprint)) { throw 'The setup script signature did not contain a publisher certificate thumbprint.' }
+    Write-Host ("[OK] Setup script signature verified: {0}" -f $setupSignature.SignerCertificate.Subject) -ForegroundColor Green
 
     if (-not [Environment]::Is64BitOperatingSystem) { throw 'PocketFiles native mode requires 64-bit Windows.' }
     if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) { throw 'manifest.json was not found. Extract the complete PocketFiles release ZIP and run Start.bat from its root folder.' }

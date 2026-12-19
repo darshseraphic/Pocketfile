@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file path="PocketFiles.SigningPayload.zip">
+    <directory path="host">
+      <pe-file path="PocketFiles.NativeHost.exe"
+               product-name="PocketFiles"
+               product-version="${version}"
+               file-version="${version}.0"
+               company-name="PocketFiles"
+               original-filename="PocketFiles.NativeHost.exe">
+        <authenticode-sign hash-algorithm="sha256" />
+      </pe-file>
+    </directory>
+    <directory path="project">
+      <powershell-file path="Setup-PocketFiles.ps1">
+        <authenticode-sign />
+      </powershell-file>
+    </directory>
+  </zip-file>
+</artifact-configuration>

@@ -163,13 +163,13 @@ The .NET SDK is a development/test dependency only. It is not needed by users in
 
 ### How do I install and run it locally?
 
-1. Download the latest `PocketFiles-<version>-Windows.zip` asset from the [GitHub Releases page](https://github.com/darshseraphic/Pocketfile/releases) (or use **Code → Download ZIP** for a development snapshot).
+1. Download the latest `PocketFiles-<version>-Windows.zip` asset from the [GitHub Releases page](https://github.com/darshseraphic/Pocketfile/releases). Use a tagged release for normal installation; source snapshots from **Code → Download ZIP** are unsigned and are not accepted by the signed setup flow.
 2. Extract the ZIP to a stable folder. Do not move the folder after loading it into the browser.
 3. Double-click `Start.bat` and choose Chrome or Edge.
 4. In the setup window, confirm that Developer mode is enabled. The script prints `chrome://extensions/` or `edge://extensions/` but does not open a browser window automatically.
 5. Confirm that the ZIP was extracted. On the browser extensions page, enable **Developer mode**, click **Load unpacked**, select the extracted PocketFiles project folder containing `manifest.json`, and return to setup.
 6. Enter the extension ID shown on the PocketFiles extension card. Setup checks that it is exactly 32 characters and matches the extension loaded from this exact project folder; an incorrect ID is rejected and requested again.
-7. Setup downloads the precompiled version-matched Native Host, verifies its SHA-256 checksum and signature status, and registers the host for the current Windows user.
+7. Setup downloads the precompiled version-matched Native Host, verifies its SHA-256 checksum and requires a valid, Windows-trusted Authenticode signature before registering the host for the current Windows user. Unsigned, invalid, or untrusted binaries are rejected; there is no continue-anyway option.
 8. Manually return to the browser extensions page, click **Reload** on PocketFiles, and open its side panel.
 9. In PocketFiles, click **Connect folder** and choose a Windows folder.
 
@@ -202,15 +202,26 @@ There are **no user-configurable API keys, cloud accounts, `.env` files, or requ
 
 During setup, `Start.bat` asks which browser to configure and runs dependency checks in verbose mode. It prints the selected extensions-page URL but never opens the browser automatically. You confirm Developer mode and extraction, follow the Load unpacked steps yourself, and enter the extension ID. Setup verifies that ID against the browser's stored extension path for the exact PocketFiles folder; a wrong or unverified ID is rejected and requested again.
 
-The setup script downloads the precompiled Native Host asset that matches the project version from the public GitHub Release and checks its SHA-256 checksum before installation. It does not install the .NET SDK or run NuGet restore during a normal user installation. Contributors can use `-BuildFromSource`, which requires .NET 10 SDK and NuGet access.
+The setup script verifies its own trusted Authenticode signature and records that certificate as the expected publisher, then downloads the precompiled Native Host asset that matches the project version from the public GitHub Release, checks its SHA-256 checksum, and requires the executable to have a valid Windows-trusted Authenticode signature before installation. It does not install the .NET SDK or run NuGet restore during a normal user installation. Contributors can use `-BuildFromSource`, which requires .NET 10 SDK and NuGet access.
 
-The release workflow supports Authenticode signing when the maintainer configures the `POCKETFILES_SIGNING_PFX_BASE64` and `POCKETFILES_SIGNING_PFX_PASSWORD` GitHub Actions secrets with a trusted code-signing certificate that includes its private key. To configure it, create a PFX from the certificate using the certificate provider's tooling, then add two repository secrets under **Settings → Secrets and variables → Actions**. Generate the Base64 value locally with PowerShell:
+### Code signing policy
 
-```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\secure\PocketFiles-CodeSigning.pfx')) | Set-Clipboard
-```
+PocketFiles Windows release downloads are published only after the release workflow has Authenticode-signed the Native Host executable and canonical setup script and verified both signatures. Each public signing request should receive a maintainer approval in SignPath. The installer refuses unsigned, altered, invalid, or untrusted setup scripts and Native Host binaries. The signature authenticates the signed release files; it does not imply that every third-party component or an arbitrary source snapshot is signed.
 
-Paste that value into `POCKETFILES_SIGNING_PFX_BASE64` and the PFX password into `POCKETFILES_SIGNING_PFX_PASSWORD`. Never commit the PFX, private key, password, or Base64 value to the repository. The GitHub Release workflow signs the executable before packaging it, verifies the signature, and uploads the checksum. If signing secrets are not configured, the release binary remains unsigned; setup verifies its SHA-256 checksum and asks the user to explicitly approve continuing. A checksum is an integrity check, not a substitute for a trusted code-signing certificate. Re-run the tagged release workflow after configuring the secrets to replace the unsigned assets with signed assets.
+## Windows code signing (maintainers)
+
+PocketFiles release assets are designed to be Authenticode-signed before publication. The tagged GitHub Actions workflow submits the Windows Native Host executable and canonical `Setup-PocketFiles.ps1` to SignPath for signing, verifies both returned signatures, and publishes the signed assets plus SHA-256 checksums. The workflow fails closed: if signing credentials are missing, the signing request fails, or either signature is not valid, no GitHub Release assets are published. End-user setup also rejects unsigned, invalid, or untrusted Native Host executables without offering an override.
+
+To enable releases, configure a SignPath project connected to this GitHub repository and create an artifact configuration from `.signpath/artifact-configurations/windows-release.xml`. Use these workflow identifiers (the slugs are case-sensitive): project `PocketFiles`, signing policy `release-signing`, and artifact configuration `windows-release`. Configure the policy to use one publisher certificate for both files, require human approval for each public release, and restrict accepted builds to this repository's GitHub-hosted release workflow. The workflow also checks that the Native Host and setup script share the exact same certificate thumbprint. Follow SignPath's current GitHub integration guide when setting up the project and policy.
+
+In GitHub, open **Settings → Secrets and variables → Actions** and add:
+
+- Secret `SIGNPATH_API_TOKEN`: a SignPath API token with permission to submit requests to the release-signing policy.
+- Variable `SIGNPATH_ORGANIZATION_ID`: the SignPath organization ID.
+
+The signing private key remains with SignPath's certificate infrastructure; do not put a PFX, private key, or signing password in this repository. An open-source project may apply to the SignPath Foundation program, but acceptance is subject to its eligibility and review requirements. Do not claim Foundation sponsorship or add its prescribed attribution unless the project has been accepted and the Foundation instructs you to do so.
+
+A SHA-256 checksum detects archive corruption or tampering relative to the published checksum; it does not establish publisher identity. The Authenticode signature is independently required by the installer. A valid signature improves publisher verification, but Windows SmartScreen reputation can still take time to build for newly signed applications, so signing cannot guarantee that every first-time download is warning-free.
 
 The native host stores approved Windows roots for the current user in `%LOCALAPPDATA%\PocketFiles\native-roots.json`. The extension keeps the active root ID and interface preferences in browser extension storage. Browser folder handles and discovered catalogue data are stored in IndexedDB for browser mode. Windows Search settings are managed by Windows, not by PocketFiles.
 
@@ -241,7 +252,7 @@ The native host stores approved Windows roots for the current user in `%LOCALAPP
 | `scripts/test-js.mjs` | Runs all JavaScript regression tests without shell-dependent wildcard expansion. |
 | `scripts/test-all.mjs` | Runs the JavaScript suite and, on Windows, the native build/installer test layer. |
 | `.github/workflows/ci.yml` | Runs JavaScript checks on Linux and the complete suite on Windows with .NET 10. |
-| `.github/workflows/release-windows.yml` | Builds the self-contained Windows Native Host on version tags, optionally Authenticode-signs it, and publishes a ZIP plus SHA-256 checksum. |
+| `.github/workflows/release-windows.yml` | Builds the self-contained Windows Native Host on version tags, requires SignPath Authenticode signing for the Native Host and setup script, then publishes signed ZIP assets plus SHA-256 checksums. |
 | `guide.md` | Full user guide and troubleshooting reference. |
 | `security.md` | Security model, data handling, and vulnerability-reporting guidance. |
 | `CONTRIBUTING.md` | Bug-report, feature-suggestion, and contribution guidance. |

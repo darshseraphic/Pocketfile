@@ -18,7 +18,7 @@ Normal users do not need the .NET SDK, NuGet, Git, or Node.js. The host is publi
 4. Setup prints `chrome://extensions/` or `edge://extensions/` and asks you to confirm Developer mode. It does not open the browser automatically.
 5. Confirm that the ZIP is extracted, then follow the displayed **Load unpacked** steps: enable Developer mode, click Load unpacked, select the exact PocketFiles folder containing `manifest.json`, and return to the setup terminal.
 6. Press Enter in the setup terminal to continue. Then enter the Extension ID displayed on the PocketFiles extension card. Setup verifies it against the browser profile entry (Preferences or Secure Preferences) for the exact selected folder. A malformed or detected-mismatched ID is rejected and requested again. If Chromium profile metadata is unavailable, setup asks you to visually confirm the ID before continuing.
-7. Setup downloads the matching precompiled host, verifies its SHA-256 checksum and signature status, and registers it for the current Windows user.
+7. Setup downloads the matching precompiled host, verifies its SHA-256 checksum, requires a valid Windows-trusted Authenticode signature, and registers it for the current Windows user.
 8. Manually return to the extensions page, click Reload on PocketFiles, and select **Connect folder**.
 
 The one-time **Load unpacked** confirmation remains necessary while PocketFiles is distributed outside browser stores. The setup intentionally does not launch a browser page on your behalf; you remain in control of the browser interaction.
@@ -116,7 +116,7 @@ The installer publishes every build into `publish\releases\<unique-build-id>` an
 
 ## Current installer notes
 
-`Start.bat` calls the root-level `Setup-PocketFiles.ps1`. The setup script waits for Enter after the manual Load unpacked step, then asks for the Extension ID and verifies that it is registered in the selected browser profile for the exact loaded unpacked project path whenever that profile data is available. It uses direct console input and never launches the browser. It downloads the version-matched precompiled Native Host ZIP and SHA-256 checksum from the GitHub Release, verifies the checksum, and passes the executable to `Install-NativeHost.ps1`. It prints the extensions page URL without opening a browser automatically. Normal users do not need the .NET SDK or NuGet. Contributors and CI can still request a source build with `-BuildFromSource`.
+`Start.bat` calls the root-level `Setup-PocketFiles.ps1`. The setup script waits for Enter after the manual Load unpacked step, then asks for the Extension ID and verifies that it is registered in the selected browser profile for the exact loaded unpacked project path whenever that profile data is available. It uses direct console input and never launches the browser. It downloads the version-matched precompiled Native Host ZIP and SHA-256 checksum from the GitHub Release, verifies the checksum and valid Authenticode signature, and passes the trusted executable to `Install-NativeHost.ps1`. It prints the extensions page URL without opening a browser automatically. Normal users do not need the .NET SDK or NuGet. Contributors and CI can still request a source build with `-BuildFromSource`.
 
 The browser requires the user to approve **Developer mode → Load unpacked** once when PocketFiles is distributed as an unpacked extension. Setup prints the correct extensions-page URL and waits for you to perform that action manually; it never opens the browser automatically and cannot silently install an unpacked extension on an unmanaged consumer browser.
 
@@ -127,15 +127,8 @@ Windows-native sessions do not load the browser indexer or open the browser Inde
 
 ## Release signing (maintainers)
 
-The tagged release workflow can Authenticode-sign `PocketFiles.NativeHost.exe` before publishing it. A normal public release should use a code-signing certificate issued by a trusted certificate authority and containing the corresponding private key. Add these GitHub repository Actions secrets:
+### Release code signing
 
-- `POCKETFILES_SIGNING_PFX_BASE64`: Base64-encoded PFX bytes.
-- `POCKETFILES_SIGNING_PFX_PASSWORD`: the PFX password.
+Public Windows releases require SignPath Authenticode signing for both `PocketFiles.NativeHost.exe` and the canonical root `Setup-PocketFiles.ps1`. The workflow is fail-closed: missing SignPath credentials, failed signing, or an invalid returned signature prevents release publication. End-user setup verifies the setup script signature and requires the Native Host to have a valid signature from the same publisher certificate; unsigned, untrusted, or differently signed binaries are rejected without a confirmation override.
 
-Generate the Base64 value on a trusted maintainer machine with:
-
-```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\secure\PocketFiles-CodeSigning.pfx')) | Set-Clipboard
-```
-
-Paste it into the first GitHub secret and store the PFX password in the second. Do not commit the PFX or expose its private key. After saving both secrets, re-run the `Build and publish Windows Native Host` workflow for the `v<manifest-version>` tag. The workflow replaces the release assets with an Authenticode-signed executable and a newly generated SHA-256 checksum. If secrets are absent, it publishes an unsigned build with a `SIGNING-STATUS.txt` note; end-user setup warns and requires explicit confirmation before installing it.
+Maintainers should configure the SignPath project, policy, and artifact configuration documented in the root `README.md`. The checked-in configuration template is `.signpath/artifact-configurations/windows-release.xml`. GitHub Actions requires the `SIGNPATH_API_TOKEN` secret and `SIGNPATH_ORGANIZATION_ID` variable. Do not store signing private keys or PFX files in the repository or GitHub Actions. Source builds remain available only for contributor development and CI tests; they are not accepted by the normal end-user setup path.

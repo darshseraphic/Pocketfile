@@ -29,7 +29,7 @@ PocketFiles is distributed as an unpacked Chromium extension in this repository.
 5. Confirm that the PocketFiles ZIP is extracted to the folder shown in the setup window.
 6. On the extensions page, enable **Developer mode**, click **Load unpacked**, and select the extracted PocketFiles folder containing `manifest.json`. Return to the setup terminal and press **Enter**. The prompt uses direct console input; do not press Enter in the browser window.
 7. Enter the 32-character Extension ID shown on the PocketFiles extension card. Setup checks its format and compares it with the browser profile entry (Preferences or Secure Preferences) for the exact folder. A malformed or detected-mismatched ID is rejected and requested again. If profile metadata is unavailable, setup asks you to visually confirm the ID before continuing.
-8. Setup downloads the version-matched precompiled Native Host, verifies its SHA-256 checksum and signature status, and registers it for the current Windows user.
+8. Setup downloads the version-matched precompiled Native Host, verifies its SHA-256 checksum, requires a valid Windows-trusted Authenticode signature, and registers it for the current Windows user.
 9. Return to the browser extensions page yourself, click **Reload** on PocketFiles, and open its side panel.
 ### Why is one browser step still required?
 
@@ -56,11 +56,11 @@ You do **not** need Git, Node.js, the .NET SDK, or NuGet for a published release
 5. Prompts for the Extension ID using direct console input. It validates the 32-character Chromium format and checks it against the exact project path when browser profile data is available. A detected wrong ID is rejected and requested again; when profile data cannot be read, setup requires manual visual confirmation.
 6. Downloads `PocketFiles.NativeHost-win-x64.zip` and its `.sha256` checksum from the release tag matching `manifest.json`.
 7. Verifies the ZIP checksum before extracting or registering the host.
-8. Verifies the executable Authenticode signature. A valid trusted signature is accepted; if the executable is unsigned, setup asks for explicit confirmation; an invalid or untrusted signature is rejected.
+8. Requires valid, Windows-trusted Authenticode signatures on the setup script and Native Host executable from the same publisher certificate. Unsigned, modified, invalid, untrusted, or differently signed files are rejected; there is no bypass prompt.
 9. Installs the executable into a unique release directory, writes the Native Messaging manifest, and registers the host under the current user's registry hive.
 10. Preserves the previous registration if the update fails.
 
-The installer runs per-user and normally does not require administrator privileges. It never permanently changes the PowerShell execution policy. If Authenticode signing has not been configured for that release, setup warns that the publisher is unverified, confirms the SHA-256 checksum over HTTPS, and asks before continuing. A present-but-invalid or untrusted signature stops installation.
+The installer runs per-user and normally does not require administrator privileges. It never permanently changes the PowerShell execution policy. A SHA-256 match alone is not sufficient: setup runs only when its own Authenticode signature is valid and installs a Native Host only when that executable is also valid, trusted by Windows, and signed by the same certificate as the setup script.
 
 For Edge, run `Start.bat Edge`; for Chrome, run `Start.bat Chrome`. The setup output is verbose so dependency checks and installer decisions are visible.
 
@@ -470,7 +470,7 @@ The Native Messaging manifest allowlists one exact extension ID. Keep the unpack
 **Windows blocks the downloaded host or displays an unknown-publisher warning.**
 
 - Confirm the archive came from the official PocketFiles GitHub Release and that the SHA-256 checksum passed.
-- The release is Authenticode-signed only when the maintainer has configured a valid code-signing certificate in GitHub Actions. If signing is not configured, Windows may identify the publisher as unknown. A checksum verifies file integrity but does not establish publisher identity.
+- PocketFiles releases require valid Authenticode signatures on the setup script and Native Host executable. Setup refuses unsigned, modified, invalid, or untrusted files. A checksum verifies file integrity but does not establish publisher identity.
 - Do not run a file whose checksum fails or whose source you do not trust.
 
 ### Browsing and file operations

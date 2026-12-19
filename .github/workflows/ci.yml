@@ -20,7 +20,6 @@ jobs:
           node-version: 22
       - name: Run JavaScript tests
         run: npm run test:js
-
   windows-native-tests:
     name: Windows native host and installer tests
     runs-on: windows-latest
