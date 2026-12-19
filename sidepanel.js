@@ -2379,6 +2379,124 @@ let workspaceLaunch = null;
     return '<svg viewBox="0 0 24 24"><path d="M6 3.5h8l4 4V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/><path d="M14 3.5v4h4M8 12h8M8 15h8M8 18h5"/></svg>';
   }
 
+  // Large grid-view artwork follows the supplied Explorer demo. The dedicated
+  // workspace uses monochrome versions; the browser side-panel keeps its
+  // existing colorful artwork and compact extension icons unchanged.
+  const GRID_ARCHIVE_EXTENSIONS = new Set(['zip', 'rar', '7z', 'gz', 'tar', 'tgz', 'bz2', 'xz']);
+  const GRID_FILE_ICON_STYLES = {
+    html: ['#EA580C', 'HTML'], css: ['#2563EB', 'CSS'], js: ['#CA8A04', 'JS'],
+    json: ['#4F46E5', 'JSON'], md: ['#475569', 'MD'], txt: ['#64748B', 'TXT'],
+    png: ['#DB2777', 'PNG'], jpg: ['#DB2777', 'JPG'], jpeg: ['#DB2777', 'JPEG'],
+    gif: ['#DB2777', 'GIF'], webp: ['#DB2777', 'WEBP'], svg: ['#DB2777', 'SVG'],
+    pdf: ['#DC2626', 'PDF'], doc: ['#2563EB', 'DOC'], docx: ['#2563EB', 'DOCX'],
+    xls: ['#15803D', 'XLS'], xlsx: ['#15803D', 'XLSX'], ppt: ['#EA580C', 'PPT'],
+    pptx: ['#EA580C', 'PPTX'], exe: ['#4338CA', 'EXE'], msi: ['#4338CA', 'MSI'],
+    dll: ['#6366F1', 'DLL'], py: ['#0F766E', 'PY'], cs: ['#7C3AED', 'CS'],
+    ts: ['#2563EB', 'TS'], tsx: ['#2563EB', 'TSX'], xml: ['#D97706', 'XML'],
+    yaml: ['#64748B', 'YAML'], yml: ['#64748B', 'YML'], csv: ['#15803D', 'CSV']
+  };
+
+  function workspaceFolderIconSvg(size = 'grid') {
+    const className = size === 'list'
+      ? 'workspace-mono-icon workspace-list-icon workspace-list-folder-icon'
+      : 'workspace-mono-icon grid-large-icon grid-folder-icon';
+    return `<svg class="${className}" viewBox="0 0 64 56" aria-hidden="true" focusable="false">
+      <path d="M4 11C4 8.23858 6.23858 6 9 6H23.2C24.8 6 26.3 6.76 27.24 8.05L29.6 11.2H55C57.7614 11.2 60 13.4386 60 16.2V45C60 47.7614 57.7614 50 55 50H9C6.23858 50 4 47.7614 4 45V11Z" fill="currentColor"/>
+      <path d="M4 19C4 16.7909 5.79086 15 8 15H56C58.2091 15 60 16.7909 60 19V45C60 47.7614 57.7614 50 55 50H9C6.23858 50 4 47.7614 4 45V19Z" fill="currentColor" fill-opacity=".88"/>
+      <path d="M4 19C4 16.7909 5.79086 15 8 15H56C58.2091 15 60 16.7909 60 19V20.5H4V19Z" fill="var(--surface)" fill-opacity=".2"/>
+    </svg>`;
+  }
+
+  function workspaceArchiveIconSvg(ext = 'zip', size = 'grid') {
+    const className = size === 'list'
+      ? 'workspace-mono-icon workspace-list-icon workspace-list-archive-icon'
+      : 'workspace-mono-icon grid-large-icon grid-archive-icon';
+    const label = escapeHTML((ext || 'zip').toUpperCase().slice(0, 4));
+    return `<svg class="${className}" viewBox="0 0 56 56" aria-hidden="true" focusable="false">
+      <rect x="6" y="4" width="44" height="48" rx="9" fill="currentColor"/>
+      <rect x="25" y="4" width="6" height="48" fill="var(--surface)" fill-opacity=".2"/>
+      <rect x="26" y="8" width="4" height="3" rx=".8" fill="var(--surface)"/>
+      <rect x="26" y="13" width="4" height="3" rx=".8" fill="var(--surface)"/>
+      <rect x="26" y="18" width="4" height="3" rx=".8" fill="var(--surface)"/>
+      <rect x="24" y="23" width="8" height="10" rx="2" fill="var(--surface)"/>
+      <rect x="26.5" y="25.5" width="3" height="5" rx="1" fill="currentColor"/>
+      <text x="28" y="46" text-anchor="middle" fill="var(--surface)" font-size="8.5" font-weight="700">${label}</text>
+    </svg>`;
+  }
+
+  function workspaceFileIconSvg(ext, size = 'grid') {
+    const known = GRID_FILE_ICON_STYLES[ext];
+    const label = escapeHTML(known?.[1] || (ext ? ext.toUpperCase().slice(0, 4) : 'FILE'));
+    const className = size === 'list'
+      ? 'workspace-mono-icon workspace-list-icon workspace-list-file-icon'
+      : 'workspace-mono-icon grid-large-icon grid-file-icon';
+    return `<svg class="${className}" viewBox="0 0 48 56" aria-hidden="true" focusable="false">
+      <path d="M8 4C5.79 4 4 5.79 4 8V48C4 50.21 5.79 52 8 52H40C42.21 52 44 50.21 44 48V16L32 4H8Z" fill="var(--surface)" stroke="currentColor" stroke-width="1.8"/>
+      <path d="M32 4V14C32 15.1 32.9 16 34 16H44L32 4Z" fill="currentColor" fill-opacity=".12" stroke="currentColor" stroke-width=".8"/>
+      <rect x="8" y="31" width="32" height="12" rx="3" fill="currentColor"/>
+      <text x="24" y="39.5" text-anchor="middle" fill="var(--surface)" font-size="8" font-weight="700">${label}</text>
+    </svg>`;
+  }
+
+  function workspaceListIconSvg(record) {
+    const ext = extOf(record.name);
+    if (record.kind === 'directory') return workspaceFolderIconSvg('list');
+    return GRID_ARCHIVE_EXTENSIONS.has(ext)
+      ? workspaceArchiveIconSvg(ext, 'list')
+      : workspaceFileIconSvg(ext, 'list');
+  }
+
+  function gridFolderIconSvg(index) {
+    const suffix = Number.isInteger(index) ? index : 0;
+    return `<svg class="grid-large-icon grid-folder-icon" viewBox="0 0 64 56" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="pf-folder-back-${suffix}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#0284C7"/></linearGradient>
+        <linearGradient id="pf-folder-front-${suffix}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#7DD3FC"/><stop offset="45%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#0EA5E9"/></linearGradient>
+      </defs>
+      <path d="M4 11C4 8.23858 6.23858 6 9 6H23.2C24.8 6 26.3 6.76 27.24 8.05L29.6 11.2H55C57.7614 11.2 60 13.4386 60 16.2V45C60 47.7614 57.7614 50 55 50H9C6.23858 50 4 47.7614 4 45V11Z" fill="url(#pf-folder-back-${suffix})"/>
+      <path d="M4 19C4 16.7909 5.79086 15 8 15H56C58.2091 15 60 16.7909 60 19V45C60 47.7614 57.7614 50 55 50H9C6.23858 50 4 47.7614 4 45V19Z" fill="url(#pf-folder-front-${suffix})"/>
+      <path d="M4 19C4 16.7909 5.79086 15 8 15H56C58.2091 15 60 16.7909 60 19V20.5H4V19Z" fill="white" fill-opacity=".35"/>
+    </svg>`;
+  }
+
+  function gridArchiveIconSvg(ext, index) {
+    const suffix = Number.isInteger(index) ? index : 0;
+    const label = escapeHTML((ext || 'zip').toUpperCase().slice(0, 4));
+    return `<svg class="grid-large-icon grid-archive-icon" viewBox="0 0 56 56" aria-hidden="true" focusable="false">
+      <defs><linearGradient id="pf-archive-gradient-${suffix}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#4ADE80"/><stop offset="100%" stop-color="#16A34A"/></linearGradient></defs>
+      <rect x="6" y="4" width="44" height="48" rx="9" fill="url(#pf-archive-gradient-${suffix})"/>
+      <rect x="25" y="4" width="6" height="48" fill="#15803D" fill-opacity=".28"/>
+      <rect x="26" y="8" width="4" height="3" rx=".8" fill="white"/><rect x="26" y="13" width="4" height="3" rx=".8" fill="white"/><rect x="26" y="18" width="4" height="3" rx=".8" fill="white"/>
+      <rect x="24" y="23" width="8" height="10" rx="2" fill="white"/><rect x="26.5" y="25.5" width="3" height="5" rx="1" fill="#16A34A"/>
+      <text x="28" y="46" text-anchor="middle" fill="white" font-size="8.5" font-weight="700">${label}</text>
+    </svg>`;
+  }
+
+  function gridFileIconSvg(ext) {
+    const known = GRID_FILE_ICON_STYLES[ext];
+    const color = known?.[0] || '#64748B';
+    const label = escapeHTML(known?.[1] || (ext ? ext.toUpperCase().slice(0, 4) : 'FILE'));
+    return `<svg class="grid-large-icon grid-file-icon" viewBox="0 0 48 56" aria-hidden="true" focusable="false">
+      <path d="M8 4C5.79 4 4 5.79 4 8V48C4 50.21 5.79 52 8 52H40C42.21 52 44 50.21 44 48V16L32 4H8Z" fill="white" stroke="#D4D4D4" stroke-width="1.6"/>
+      <path d="M32 4V14C32 15.1 32.9 16 34 16H44L32 4Z" fill="#EAEAEA"/>
+      <rect x="8" y="31" width="32" height="12" rx="3" fill="${color}"/>
+      <text x="24" y="39.5" text-anchor="middle" fill="white" font-size="8" font-weight="700">${label}</text>
+    </svg>`;
+  }
+
+  function gridIconSvg(record, absoluteIndex) {
+    if (isWorkspaceWindow) {
+      if (record.kind === 'directory') return workspaceFolderIconSvg('grid');
+      const ext = extOf(record.name);
+      return GRID_ARCHIVE_EXTENSIONS.has(ext)
+        ? workspaceArchiveIconSvg(ext, 'grid')
+        : workspaceFileIconSvg(ext, 'grid');
+    }
+    if (record.kind === 'directory') return gridFolderIconSvg(absoluteIndex);
+    const ext = extOf(record.name);
+    return GRID_ARCHIVE_EXTENSIONS.has(ext) ? gridArchiveIconSvg(ext, absoluteIndex) : gridFileIconSvg(ext);
+  }
+
   function renderBreadcrumbs() {
     const rootName = state.root?.name || 'Folder';
     const parts = [rootName, ...state.currentPath];
@@ -2430,10 +2548,14 @@ let workspaceLaunch = null;
     const toggle = canExpand
       ? `<button class="folder-tree-toggle ${node.expanded ? 'is-expanded' : ''}" type="button" data-tree-toggle="${escapeHTML(path)}" aria-label="${node.expanded ? 'Collapse' : 'Expand'} ${escapeHTML(node.name)}" aria-expanded="${node.expanded}"><span aria-hidden="true">${node.expanded ? '▾' : '▸'}</span></button>`
       : '<span class="folder-tree-toggle-spacer" aria-hidden="true"></span>';
+    const treeIconMarkup = isWorkspaceWindow ? workspaceFolderIconSvg('list') : folderSvg();
+    const treeIconClass = isWorkspaceWindow
+      ? 'folder-tree-icon workspace-folder-tree-icon'
+      : 'folder-tree-icon';
     const row = `<div class="folder-tree-row ${selected ? 'selected' : ''}" style="--tree-depth:${depth}">
       ${toggle}
       <button class="folder-tree-select" type="button" data-tree-select="${escapeHTML(path)}" ${selected ? 'aria-current="location"' : ''} title="${escapeHTML(node.name)}">
-        <span class="folder-tree-icon">${folderSvg()}</span><span class="folder-tree-name">${escapeHTML(node.name)}</span>
+        <span class="${treeIconClass}">${treeIconMarkup}</span><span class="folder-tree-name">${escapeHTML(node.name)}</span>
       </button>
     </div>`;
     if (!node.expanded) return `<div class="folder-tree-node" role="treeitem" aria-expanded="false">${row}</div>`;
@@ -2825,13 +2947,27 @@ let workspaceLaunch = null;
     const openLabel = selectionActive
       ? `${selected ? 'Deselect' : 'Select'} ${isFolder ? 'folder' : 'file'} ${record.name}`
       : `${isFolder ? 'Open folder' : 'Preview file'} ${record.name}`;
+    if (grid) {
+      const icon = gridIconSvg(record, absoluteIndex);
+      return `<article class="file-row grid-card ${selected ? 'selected' : ''}" role="listitem" aria-setsize="${totalCount}" aria-posinset="${absoluteIndex + 1}" data-path="${escapeHTML(record.path)}" style="${positionStyle}" draggable="${!isFolder && !selectionActive}">
+        <input class="file-select grid-card-select" type="checkbox" aria-label="Select ${escapeHTML(record.name)}" ${selected ? 'checked' : ''}>
+        <button class="file-open grid-card-open" type="button" aria-label="${escapeHTML(openLabel)}" title="${escapeHTML(record.name)}">
+          <span class="grid-card-icon">${icon}</span>
+          <span class="grid-card-name">${escapeHTML(record.name)}</span>
+        </button>
+        <span class="grid-card-actions">
+          <button class="row-action favorite-button ${favorite ? 'is-favorite' : ''}" type="button" aria-label="${favorite ? 'Remove from' : 'Add to'} favorites" title="${favorite ? 'Remove favorite' : 'Add favorite'}"><svg viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg></button>
+          ${!isFolder && !state.nativeMode ? `<button class="row-action download-one" type="button" aria-label="Download ${escapeHTML(record.name)}" title="Download"><svg viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 19h16"/></svg></button>` : ''}
+        </span>
+      </article>`;
+    }
     if (isWorkspaceWindow && !grid) {
       const typeText = isFolder ? 'File folder' : (ext ? `${ext.toUpperCase()} file` : 'File');
       return `<article class="file-row details-row ${selected ? 'selected' : ''}" role="listitem" aria-setsize="${totalCount}" aria-posinset="${absoluteIndex + 1}" data-path="${escapeHTML(record.path)}" style="${positionStyle}" draggable="${!isFolder && !selectionActive}">
         <div class="details-name-cell">
           <input class="file-select" type="checkbox" aria-label="Select ${escapeHTML(record.name)}" ${selected ? 'checked' : ''}>
           <button class="file-open" type="button" aria-label="${escapeHTML(openLabel)}">
-            <span class="file-icon ${isFolder ? 'folder' : ''}">${fileSvg(ext, isFolder)}</span>
+            <span class="file-icon ${isFolder ? 'folder' : ''}">${workspaceListIconSvg(record)}</span>
             <span class="file-info"><span class="file-name">${escapeHTML(record.name)}</span></span>
           </button>
         </div>

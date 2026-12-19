@@ -91,8 +91,7 @@ test('setup manually accepts and verifies the entered extension ID against the e
   assert.match(setupScript, /CORRECT ID/);
   assert.match(setupScript, /WRONG ID/);
   assert.match(setupScript, /does not match PocketFiles loaded from the selected folder/);
-  assert.match(setupScript, /AUTOMATIC PROFILE CHECK UNAVAILABLE/);
-  assert.match(setupScript, /manually confirmed ID/);
+  assert.match(setupScript, /Custom browser User Data folder/);
 });
 
 test('setup performs verbose prerequisite checks and does not require the .NET SDK for users', () => {

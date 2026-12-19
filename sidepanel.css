@@ -568,6 +568,16 @@ kbd { min-width: 19px; padding: 2px 5px; border: 1px solid var(--line); border-r
   color: var(--secondary);
 }
 :root[data-display-mode="workspace"] .folder-tree-icon svg { width: 16px; height: 16px; }
+:root[data-display-mode="workspace"] .folder-tree-icon.workspace-folder-tree-icon {
+  width: 20px;
+  height: 18px;
+  flex: 0 0 20px;
+  color: var(--ink);
+}
+:root[data-display-mode="workspace"] .folder-tree-icon .workspace-list-folder-icon {
+  width: 20px;
+  height: 18px;
+}
 :root[data-display-mode="workspace"] .folder-tree-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :root[data-display-mode="workspace"] .folder-tree-children { min-width: 0; }
 :root[data-display-mode="workspace"] .folder-tree-status,
@@ -983,4 +993,171 @@ kbd { min-width: 19px; padding: 2px 5px; border: 1px solid var(--line); border-r
 }
 :is(.file-list, .folder-tree, .workspace-preview-content, .preview-content, .properties-content)::-webkit-scrollbar-thumb:hover {
   background-color: var(--scrollbar-thumb-hover);
+}
+
+
+/* Explorer-demo large-icon grid. This styles only grid cards; Details and
+   compact/list rows retain their existing markup and layout. */
+.file-list.grid-layout .file-row.grid-card {
+  position: relative;
+  height: 116px;
+  min-height: 116px;
+  max-height: 116px;
+  min-width: 0;
+  padding: 9px 9px 8px;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  cursor: default;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+.file-list.grid-layout .file-row.grid-card:hover {
+  background: var(--surface-raised);
+}
+.file-list.grid-layout .file-row.grid-card.selected {
+  background: color-mix(in srgb, #1684d7 13%, var(--surface));
+  border-color: color-mix(in srgb, #1684d7 43%, var(--line));
+}
+.file-list.grid-layout .file-row.grid-card.selected:hover {
+  background: color-mix(in srgb, #1684d7 19%, var(--surface));
+}
+.grid-card-open {
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  text-align: center;
+  cursor: pointer;
+}
+.grid-card-open:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.grid-card-icon {
+  width: 100%;
+  min-height: 58px;
+  flex: 0 0 58px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.grid-large-icon {
+  display: block;
+  flex: 0 0 auto;
+  overflow: visible;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .08));
+}
+.grid-folder-icon { width: 62px; height: 54px; }
+.grid-archive-icon { width: 56px; height: 56px; }
+.grid-file-icon { width: 50px; height: 54px; }
+.grid-large-icon text { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; stroke: none; }
+.grid-card-name {
+  display: -webkit-box;
+  width: 100%;
+  max-width: 100%;
+  max-height: 31px;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 520;
+  line-height: 1.35;
+  text-align: center;
+  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.grid-card-select {
+  position: absolute;
+  z-index: 2;
+  top: 7px;
+  left: 7px;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  opacity: 0;
+  accent-color: #1684d7;
+  transition: opacity 120ms ease;
+}
+.grid-card-actions {
+  position: absolute;
+  z-index: 2;
+  top: 3px;
+  right: 3px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.grid-card-actions .row-action {
+  width: 23px;
+  height: 23px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .06);
+}
+.file-list.grid-layout .grid-card:hover .grid-card-select,
+.file-list.grid-layout .grid-card:focus-within .grid-card-select,
+.file-list.grid-layout .grid-card.selected .grid-card-select,
+.file-list.grid-layout .grid-card:hover .grid-card-actions,
+.file-list.grid-layout .grid-card:focus-within .grid-card-actions,
+.file-list.grid-layout .grid-card.selected .grid-card-actions {
+  opacity: 1;
+}
+.file-list.grid-layout .grid-card.dragging { opacity: .48; }
+@media (hover: none) {
+  .grid-card-select,
+  .grid-card-actions { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .file-list.grid-layout .file-row.grid-card,
+  .grid-card-select,
+  .grid-card-actions { transition: none; }
+}
+
+
+/* Monochrome Explorer artwork is limited to the dedicated workspace window.
+   The browser extension side panel keeps its original icon styling. */
+:root[data-display-mode="workspace"] .workspace-mono-icon {
+  color: var(--ink);
+  filter: none;
+}
+:root[data-display-mode="workspace"] .grid-large-icon.workspace-mono-icon {
+  filter: none;
+}
+:root[data-display-mode="workspace"] .file-icon .workspace-list-icon {
+  display: block;
+  flex: 0 0 auto;
+  overflow: visible;
+}
+:root[data-display-mode="workspace"] .file-icon .workspace-list-folder-icon {
+  width: 26px;
+  height: 23px;
+}
+:root[data-display-mode="workspace"] .file-icon .workspace-list-archive-icon {
+  width: 22px;
+  height: 22px;
+}
+:root[data-display-mode="workspace"] .file-icon .workspace-list-file-icon {
+  width: 20px;
+  height: 23px;
+}
+:root[data-display-mode="workspace"] .details-name-cell .file-icon .workspace-list-icon {
+  max-width: 22px;
+  max-height: 22px;
 }

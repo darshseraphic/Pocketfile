@@ -1,23 +1,18 @@
-## 1.4.5 - 2026-12-19
-
-### Fixed
-- Replace PowerShell `Read-Host` prompts in the guided installer with direct interactive console input so Enter and extension-ID entry are handled in the same terminal window.
-- Remove all automatic browser-launch behavior from the guided setup path; Chrome and Edge extension pages are displayed as URLs for the user to open manually.
-- Make the Load unpacked step explicitly wait for Enter, with repeat-instructions and quit options, before advancing to the Extension ID prompt.
-- Ensure the Extension ID prompt is always reached after the user confirms Load unpacked, even when Chromium profile metadata is temporarily unavailable.
-- Retry malformed and mismatched Extension IDs with a clear WRONG ID message; automatically verify against the exact loaded project folder whenever browser profile data is readable.
-- Add a manual visual-confirmation fallback only when browser profile metadata cannot be inspected.
-- Print the full Start.bat and PowerShell setup paths and enforce a matching 1.4.5 manifest/setup-script version to expose stale or mixed installation files.
-
-### Installer
-- Rework Start.bat with a 1.4.5 banner, selected browser, project path, and explicit no-auto-launch instructions.
-- Keep dependency checks verbose and retain the precompiled Native Host installation path without requiring the .NET SDK for end users.
-- Improve diagnostics for redirected or unavailable console input.
-
-### Validation
-- Add guided-installer regression tests for prompt ordering, interactive input, no browser auto-launch, version consistency, and Extension ID retry behavior.
-
 # Changelog
+
+## 1.4.5 - 2026-12-20
+
+### Explorer-style large-icon grid
+- Replace the previous generic grid tiles with the large-icon presentation from the supplied Explorer demo: dimensional blue folder artwork, green archive artwork, and document icons with extension-specific color labels.
+- Add visual variants for common web, image, document, spreadsheet, presentation, executable, source-code, and data-file extensions, with a readable generic fallback for uncommon or extensionless files.
+- Use real records from the active Windows or browser filesystem provider; do not include the demo's sample filesystem, fabricated names, sizes, or timestamps.
+- Keep actual selection checkboxes, Favorites actions, browser download actions, keyboard focus, accessibility labels, and supported drag behavior available in grid cards.
+- Preserve virtualized grid rendering and responsive column calculation for large directories.
+- Scope the new card styling to grid mode only; Details/list layouts, compact side-panel layout, file operations, navigation, search, and provider behavior remain unchanged.
+
+### Release metadata and validation
+- Align extension, package, and visible version metadata at 1.4.5.
+- No Native Host, Native Messaging protocol, database schema, or installer changes. Reload the extension; Start.bat is not required.
 
 ## 1.4.4 - 2026-12-19
 

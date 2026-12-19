@@ -1,39 +1,107 @@
-# Operating system files
-.DS_Store
-Thumbs.db
-Desktop.ini
+# ==============================
+# Dependencies
+# ==============================
+node_modules/
 
-# Editor and temporary files
-.idea/
-*.swp
-*.swo
-*~
+# ==============================
+# Build Output
+# ==============================
+dist/
+build/
+out/
 
-# Python local environments and generated files
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-env/
-.pytest_cache/
+# ==============================
+# Cache Files
+# ==============================
+.cache/
+.vite/
+.parcel-cache/
+.eslintcache
+*.tsbuildinfo
 
-# Local environment variables and secrets
+# ==============================
+# Environment & Secrets
+# ==============================
 .env
 .env.*
 !.env.example
 
-# Logs
-*.log
-
-# Windows Native Host build output and generated registration manifest
-/native-host/windows/bin/
-/native-host/windows/obj/
-/native-host/windows/publish/
-/native-host/windows/pocketfiles-native-host.json
-
-# Release packaging and code-signing material
-/native-host/windows/prebuilt/
-/release-artifacts/
-*.pfx
+# Private keys and certificates
+*.pem
+*.key
 *.p12
-*.p7b
+*.pfx
+
+# Credentials
+credentials.json
+secrets.json
+
+# ==============================
+# Logs
+# ==============================
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# ==============================
+# Testing & Coverage
+# ==============================
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+
+# ==============================
+# Operating System Files
+# ==============================
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ==============================
+# Editor & IDE
+# ==============================
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# ==============================
+# Temporary Files
+# ==============================
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+
+# ==============================
+# Python (if applicable)
+# ==============================
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ==============================
+# Generated Extension Packages
+# ==============================
+*.crx
+
+# ==============================
+# Local Backups
+# ==============================
+backup/
+backups/
+
+# Native Host - Generated Windows Builds
+native-host/windows/publish/
+
+# Generated executables
+*.exe
+*.msi
+
+# Native Host build artifacts
+native-host/**/bin/
+native-host/**/obj/

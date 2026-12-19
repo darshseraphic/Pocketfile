@@ -1,4 +1,3 @@
-﻿# POCKETFILES_SETUP_VERSION=1.4.5
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -11,24 +10,8 @@ $ProgressPreference = 'Continue'
 $ProjectRoot = [System.IO.Path]::GetFullPath($PSScriptRoot)
 $ManifestPath = Join-Path $ProjectRoot 'manifest.json'
 $NativeInstaller = Join-Path $ProjectRoot 'native-host\windows\Install-NativeHost.ps1'
-$StartScriptPath = Join-Path $ProjectRoot 'Start.bat'
 $HostAssetName = 'PocketFiles.NativeHost-win-x64.zip'
 $Repository = 'darshseraphic/Pocketfile'
-$SetupVersion = '1.4.5'
-
-function Read-ConsoleInput([string]$Prompt) {
-    # Read directly from the interactive console. This avoids host-specific prompt
-    # issues when Start.bat launches Windows PowerShell from Explorer.
-    if ([Console]::IsInputRedirected) {
-        throw 'Setup needs an interactive Command Prompt or PowerShell window. Double-click Start.bat directly; do not run it with redirected input.'
-    }
-    [Console]::Write($Prompt)
-    $line = [Console]::ReadLine()
-    if ($null -eq $line) {
-        throw 'Console input was closed before setup finished. Reopen Start.bat in a normal interactive console.'
-    }
-    return $line.Trim()
-}
 
 function Write-Step([string]$Message) {
     Write-Host "`n================================================" -ForegroundColor DarkCyan
@@ -39,7 +22,7 @@ function Write-Step([string]$Message) {
 function Read-YesNo([string]$Prompt, [bool]$DefaultYes = $false) {
     while ($true) {
         $suffix = if ($DefaultYes) { '[Y/n]' } else { '[y/N]' }
-        $answer = Read-ConsoleInput "$Prompt $suffix "
+        $answer = (Read-Host "$Prompt $suffix").Trim()
         if ([string]::IsNullOrWhiteSpace($answer)) { return $DefaultYes }
         if ($answer -match '^(?i:y|yes)$') { return $true }
         if ($answer -match '^(?i:n|no)$') { return $false }
@@ -276,44 +259,31 @@ function Confirm-ProjectExtracted {
 function Confirm-LoadUnpacked($Configuration) {
     Write-Step 'STEP 4/6 - Load PocketFiles in the browser'
 
-    # If this exact project folder is already registered, do not ask the user to load it again.
+    # Avoid asking returning users to load the same unpacked extension a second time.
     $existingUserDataPaths = @(Get-BrowserUserDataPaths $Configuration)
     $existingIds = @(Find-PocketFilesExtensionIds -UserDataPaths $existingUserDataPaths -ExpectedPath $ProjectRoot)
     if ($existingIds.Count -gt 0) {
         Write-Host '[OK] PocketFiles is already loaded from this exact project folder.' -ForegroundColor Green
         Write-Host "Detected extension ID: $($existingIds -join ', ')" -ForegroundColor Gray
+        Write-Host 'You can skip Load unpacked and continue to the Extension ID confirmation.' -ForegroundColor Gray
         return
     }
 
-    Write-Host "Open this address yourself in $($Configuration.Name):" -ForegroundColor White
+    Write-Host "In $($Configuration.Name), open this page manually:" -ForegroundColor White
     Write-Host "  $($Configuration.ExtensionsPage)" -ForegroundColor Yellow
-    Write-Host 'PocketFiles will NOT launch Chrome or Edge. Leave this setup window open.' -ForegroundColor Yellow
+    Write-Host 'Do not wait for setup to open it; this script intentionally does not launch the browser.' -ForegroundColor Gray
     Write-Host ''
-    Write-Host 'On the extensions page:' -ForegroundColor White
+    Write-Host 'On that browser page:' -ForegroundColor White
     Write-Host '  1. Enable Developer mode.'
     Write-Host '  2. Click Load unpacked.'
     Write-Host "  3. Select this exact folder: $ProjectRoot"
     Write-Host '  4. Wait for PocketFiles to appear in the extensions list.'
     Write-Host '  5. Return to this setup window.'
-    Write-Host ''
 
-    while ($true) {
-        $answer = Read-ConsoleInput 'After PocketFiles appears, press ENTER to continue (R = repeat instructions, Q = quit): '
-        if ([string]::IsNullOrWhiteSpace($answer) -or $answer -match '^(?i:y|yes)$') {
-            Write-Host '[OK] Continuing to Extension ID verification.' -ForegroundColor Green
-            return
-        }
-        if ($answer -match '^(?i:r|repeat)$') {
-            Write-Host ''
-            Write-Host "Open manually: $($Configuration.ExtensionsPage)" -ForegroundColor Yellow
-            Write-Host 'Enable Developer mode, click Load unpacked, and select the folder shown above.' -ForegroundColor Gray
-            continue
-        }
-        if ($answer -match '^(?i:q|quit)$') {
-            throw 'Setup cancelled by the user.'
-        }
-        Write-Host 'Press ENTER when ready, R to repeat the instructions, or Q to quit.' -ForegroundColor Yellow
+    while (-not (Read-YesNo 'Have you clicked Load unpacked and selected the PocketFiles folder above?')) {
+        Write-Host 'Complete the five browser steps above, then answer Y here.' -ForegroundColor Yellow
     }
+    Write-Host '[OK] Load unpacked step confirmed.' -ForegroundColor Green
 }
 
 function Get-BrowserUserDataPaths($Configuration) {
@@ -397,113 +367,57 @@ function Read-VerifiedExtensionId($Configuration) {
     $userDataPaths = @(Get-BrowserUserDataPaths $Configuration)
     Write-Verbose "Browser profile roots to inspect: $($userDataPaths -join '; ')"
 
-    # Give Chromium a moment to persist the unpacked extension registration.
+    # Give the browser a short opportunity to persist the Load unpacked registration.
     $detectedIds = @()
-    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {
         $detectedIds = @(Find-PocketFilesExtensionIds -UserDataPaths $userDataPaths -ExpectedPath $ProjectRoot)
         if ($detectedIds.Count -gt 0) { break }
-        if ($attempt -lt 4) { Start-Sleep -Milliseconds 500 }
+        if ($attempt -lt 9) { Start-Sleep -Seconds 1 }
     }
 
-    if ($detectedIds.Count -gt 0) {
-        Write-Host "Detected ID for this exact folder: $($detectedIds -join ', ')" -ForegroundColor Green
-    } else {
-        Write-Warning 'The browser profile did not expose a matching extension entry yet. You can still enter and visually verify the ID shown on the PocketFiles extension card.'
-        Write-Host 'The ID is checked for Chromium format. If profile data becomes readable, it is also compared with the exact folder path.' -ForegroundColor Gray
-    }
-
-    Write-Host 'Copy the ID shown on the PocketFiles card in the browser extensions page.' -ForegroundColor Gray
-    Write-Host 'It must contain exactly 32 characters, using only letters a through p.' -ForegroundColor Gray
+    Write-Host 'Find the ID on the PocketFiles card in the extensions page (or open its Details page).' -ForegroundColor Gray
+    Write-Host 'The ID must contain exactly 32 characters, using letters a through p.' -ForegroundColor Gray
 
     while ($true) {
-        $enteredId = (Read-ConsoleInput 'PocketFiles Extension ID: ').ToLowerInvariant()
+        $enteredId = (Read-Host 'PocketFiles Extension ID').Trim().ToLowerInvariant()
         if ($enteredId -notmatch '^[a-p]{32}$') {
-            Write-Host 'WRONG ID: expected exactly 32 characters using only letters a through p. Try again.' -ForegroundColor Red
+            Write-Host 'WRONG ID FORMAT: enter exactly 32 characters using only a-p.' -ForegroundColor Red
             continue
         }
 
-        # Re-read profile files for each attempt, because Chromium may have persisted
-        # the extension after the user returned to this setup window.
         $detectedIds = @(Find-PocketFilesExtensionIds -UserDataPaths $userDataPaths -ExpectedPath $ProjectRoot)
         if ($detectedIds -contains $enteredId) {
-            Write-Host 'CORRECT ID: it matches PocketFiles loaded from this exact project folder.' -ForegroundColor Green
+            Write-Host 'CORRECT ID: the entered ID matches PocketFiles loaded from this exact folder.' -ForegroundColor Green
             return $enteredId
         }
 
         if ($detectedIds.Count -gt 0) {
             Write-Host 'WRONG ID: this ID does not match PocketFiles loaded from the selected folder.' -ForegroundColor Red
-            Write-Host "Correct ID detected: $($detectedIds -join ', ')" -ForegroundColor Yellow
-            Write-Host 'Enter the correct Extension ID again.' -ForegroundColor Yellow
+            Write-Host "ID detected for this folder: $($detectedIds -join ', ')" -ForegroundColor Yellow
+            Write-Host 'Enter the matching ID shown on the browser extensions page.' -ForegroundColor Yellow
             continue
         }
 
-        Write-Host 'AUTOMATIC PROFILE CHECK UNAVAILABLE: the browser did not expose the extension record.' -ForegroundColor Yellow
-        Write-Host 'Compare the ID you entered with the 32-character ID shown on the PocketFiles card.' -ForegroundColor Gray
-        if (Read-YesNo "Is '$enteredId' exactly the ID shown on your PocketFiles card?" $false) {
-            Write-Warning 'Proceeding with the manually confirmed ID. The format is valid, but the browser profile could not be independently checked.'
-            return $enteredId
+        Write-Host 'ID NOT VERIFIED: no extension entry for this exact folder was found in the selected browser profile.' -ForegroundColor Red
+        Write-Host "Confirm that Load unpacked selected this exact path: $ProjectRoot" -ForegroundColor Yellow
+        Write-Host 'Check that you used the selected browser. If its profile Preferences file is locked, close the browser after noting the ID and retry. For a non-default profile, provide its User Data folder below.' -ForegroundColor Yellow
+        $customPath = (Read-Host 'Custom browser User Data folder (or press Enter to retry)').Trim().Trim('"')
+        if ($customPath) {
+            if (Test-Path -LiteralPath $customPath -PathType Container) {
+                if ($userDataPaths -notcontains $customPath) { $userDataPaths += $customPath }
+                Write-Host "Added browser profile folder: $customPath" -ForegroundColor Cyan
+            } else {
+                Write-Host 'That folder does not exist. The default browser profile will be checked again.' -ForegroundColor Yellow
+            }
         }
-        Write-Host 'ID not confirmed. Enter the Extension ID again.' -ForegroundColor Yellow
     }
-}
-
-function Test-TrustedNativeHostSignature([string]$Path, [string]$Source) {
-    try {
-        $signature = Get-AuthenticodeSignature -FilePath $Path -ErrorAction Stop
-    } catch {
-        Write-Warning "Ignoring $Source because its Authenticode signature could not be checked: $($_.Exception.Message)"
-        return $false
-    }
-
-    if ($signature.Status -eq 'Valid') {
-        $expectedThumbprint = [string]$script:ExpectedPublisherThumbprint
-        $actualThumbprint = [string]$signature.SignerCertificate.Thumbprint
-        if ($expectedThumbprint -and $actualThumbprint -and
-            [string]::Equals($actualThumbprint, $expectedThumbprint, [StringComparison]::OrdinalIgnoreCase)) {
-            Write-Host ("[OK] Trusted Authenticode signature verified for {0}: {1}" -f $Source, $signature.SignerCertificate.Subject) -ForegroundColor Green
-            return $true
-        }
-
-        Write-Warning ("Ignoring {0}; it is signed by a different publisher certificate than the verified PocketFiles setup script." -f $Source)
-        return $false
-    }
-
-    Write-Warning ("Ignoring {0}; Authenticode status is '{1}'. PocketFiles will not install an unsigned or untrusted Native Host." -f $Source, $signature.Status)
-    return $false
 }
 
 function Get-OfficialNativeHost([string]$Version) {
-    # Local prebuilt files are only a cache. They must pass the same Windows
-    # trust verification as release downloads; a local unsigned build is never
-    # accepted as a way around release signing.
-    $localCandidates = New-Object System.Collections.Generic.List[string]
     $localPrebuilt = Join-Path $ProjectRoot 'native-host\windows\prebuilt\PocketFiles.NativeHost.exe'
     if (Test-Path -LiteralPath $localPrebuilt -PathType Leaf) {
-        $localCandidates.Add($localPrebuilt)
-    }
-
-    # Retain compatibility with an existing install folder that may contain a
-    # previously downloaded version. Select the newest candidate only after its
-    # signature is checked; unsigned and invalid files are skipped.
-    if ($Version -eq '1.4.5') {
-        $bundledReleaseRoot = Join-Path $ProjectRoot 'native-host\windows\publish\releases'
-        if (Test-Path -LiteralPath $bundledReleaseRoot -PathType Container) {
-            $releaseCandidates = @(Get-ChildItem -LiteralPath $bundledReleaseRoot -Filter 'PocketFiles.NativeHost.exe' -File -Recurse -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTime -Descending)
-            foreach ($candidate in $releaseCandidates) { $localCandidates.Add($candidate.FullName) }
-        }
-
-        $bundledPublishHost = Join-Path $ProjectRoot 'native-host\windows\publish\PocketFiles.NativeHost.exe'
-        if (Test-Path -LiteralPath $bundledPublishHost -PathType Leaf) {
-            $localCandidates.Add($bundledPublishHost)
-        }
-    }
-
-    foreach ($candidatePath in $localCandidates) {
-        if (Test-TrustedNativeHostSignature -Path $candidatePath -Source 'local Native Host') {
-            Write-Host 'Using the trusted local Native Host.' -ForegroundColor Green
-            return $candidatePath
-        }
+        Write-Host 'Using the bundled precompiled Native Host.' -ForegroundColor Green
+        return $localPrebuilt
     }
 
     $releaseTag = "v$Version"
@@ -538,8 +452,16 @@ function Get-OfficialNativeHost([string]$Version) {
         $hostFile = Get-ChildItem -LiteralPath $extractPath -Filter 'PocketFiles.NativeHost.exe' -File -Recurse | Select-Object -First 1
         if (-not $hostFile) { throw 'The downloaded release archive does not contain PocketFiles.NativeHost.exe.' }
 
-        if (-not (Test-TrustedNativeHostSignature -Path $hostFile.FullName -Source 'downloaded Native Host')) {
-            throw 'Setup refused to install the Native Host because it is unsigned, untrusted, or signed by a different publisher than the setup script. Download a correctly signed release from the official PocketFiles GitHub Releases page.'
+        $signature = Get-AuthenticodeSignature -FilePath $hostFile.FullName
+        if ($signature.Status -eq 'Valid') {
+            Write-Host ("[OK] Windows code signature verified: {0}" -f $signature.SignerCertificate.Subject) -ForegroundColor Green
+        } elseif ($signature.Status -eq 'NotSigned') {
+            Write-Warning 'This release binary is not Authenticode-signed. Its SHA-256 checksum passed, but Windows cannot independently verify the publisher identity.'
+            if (-not (Read-YesNo 'Continue with this checksum-verified but unsigned binary?')) {
+                throw 'Setup cancelled because the Native Host is unsigned.'
+            }
+        } else {
+            throw ("The Native Host executable has an invalid or untrusted Authenticode signature ({0}). Installation was stopped." -f $signature.Status)
         }
         return $hostFile.FullName
     } catch {
@@ -551,35 +473,18 @@ function Get-OfficialNativeHost([string]$Version) {
 try {
     Write-Host ''
     Write-Host '================================================' -ForegroundColor Cyan
-    Write-Host '           POCKETFILES 1.4.5 WINDOWS SETUP' -ForegroundColor Cyan
+    Write-Host '           POCKETFILES WINDOWS SETUP' -ForegroundColor Cyan
     Write-Host '================================================' -ForegroundColor Cyan
     Write-Host "Project folder: $ProjectRoot"
-    Write-Host "Setup script: $PSCommandPath"
-    Write-Host "Setup script version: $SetupVersion"
     Write-Host 'Setup is interactive and verbose. It will not open Chrome or Edge automatically.' -ForegroundColor Gray
-
-    # The release pipeline signs this canonical installer. Refuse to run a
-    # modified, unsigned, or untrusted copy before it touches browser profiles,
-    # downloads executable code, or writes Native Messaging registration.
-    $setupSignature = Get-AuthenticodeSignature -FilePath $PSCommandPath -ErrorAction Stop
-    if ($setupSignature.Status -ne 'Valid') {
-        throw ("Setup-PocketFiles.ps1 is not signed by a Windows-trusted publisher (status: {0}). Download the signed PocketFiles release; unsigned or modified setup scripts are not supported." -f $setupSignature.Status)
-    }
-    $script:ExpectedPublisherThumbprint = [string]$setupSignature.SignerCertificate.Thumbprint
-    if ([string]::IsNullOrWhiteSpace($script:ExpectedPublisherThumbprint)) { throw 'The setup script signature did not contain a publisher certificate thumbprint.' }
-    Write-Host ("[OK] Setup script signature verified: {0}" -f $setupSignature.SignerCertificate.Subject) -ForegroundColor Green
 
     if (-not [Environment]::Is64BitOperatingSystem) { throw 'PocketFiles native mode requires 64-bit Windows.' }
     if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) { throw 'manifest.json was not found. Extract the complete PocketFiles release ZIP and run Start.bat from its root folder.' }
     if (-not (Test-Path -LiteralPath $NativeInstaller -PathType Leaf)) { throw 'The Windows Native Host installer is missing from this PocketFiles package.' }
-    if (-not (Test-Path -LiteralPath $StartScriptPath -PathType Leaf)) { throw 'Start.bat is missing from this PocketFiles package.' }
-    $startScriptText = Get-Content -LiteralPath $StartScriptPath -Raw
-    if ($startScriptText -notmatch 'POCKETFILES 1\.4\.5 - GUIDED SETUP') { throw 'STALE START.BAT: this setup script requires the matching PocketFiles 1.4.5 Start.bat. Replace Start.bat and Setup-PocketFiles.ps1 together, then run Start.bat again.' }
 
     $appManifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
     $version = [string]$appManifest.version
     if ([string]::IsNullOrWhiteSpace($version)) { throw 'Could not read the PocketFiles version from manifest.json.' }
-    if ($version -ne $SetupVersion) { throw "STALE OR MIXED FILES: this Setup-PocketFiles.ps1 is version $SetupVersion but manifest.json is version $version. Extract the complete 1.4.5 ZIP and replace Start.bat and Setup-PocketFiles.ps1 in the same folder." }
     Write-Host "PocketFiles version: $version" -ForegroundColor Gray
 
     $browserConfig = Get-BrowserConfiguration $Browser

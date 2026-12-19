@@ -109,6 +109,21 @@ test('workspace search options move into the command bar and sidebar matches the
   assert.match(css, /workspace-sidebar \{[^}]*background: var\(--surface\)/);
 });
 
+test('fullscreen folder navigation uses the monochrome workspace folder icon without changing the compact side panel icon', async () => {
+  const panel = await read('sidepanel.js');
+  const css = await read('sidepanel.css');
+  const start = panel.indexOf('  function renderFolderTreeNode(');
+  const end = panel.indexOf('  function renderFolderTree()', start);
+  const renderer = panel.slice(start, end);
+
+  assert.ok(start >= 0 && end > start, 'folder tree renderer should exist');
+  assert.match(renderer, /workspaceFolderIconSvg\('list'\)/);
+  assert.match(renderer, /workspace-folder-tree-icon/);
+  assert.match(renderer, /: folderSvg\(\)/);
+  assert.match(css, /folder-tree-icon\.workspace-folder-tree-icon[\s\S]*?color: var\(--ink\)/);
+  assert.match(css, /folder-tree-icon \.workspace-list-folder-icon[\s\S]*?width: 20px[\s\S]*?height: 18px/);
+});
+
 test('full-screen workspace closes the source side panel and can return to it', async () => {
   const panel = await read('sidepanel.js');
   const manifest = JSON.parse(await read('manifest.json'));
