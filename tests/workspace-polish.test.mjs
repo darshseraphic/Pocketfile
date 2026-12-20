@@ -14,15 +14,9 @@ const [html, css, manifestText, packageText, changelog] = await Promise.all([
 const manifest = JSON.parse(manifestText);
 const packageJson = JSON.parse(packageText);
 
-test('1.4.5 Settings placeholder uses the tuning/sliders icon, not the previous gear', () => {
-  const button = html.match(/<button id="workspace-settings-button"[\s\S]*?<\/button>/)?.[0] ?? '';
-  assert.ok(button, 'Settings placeholder button exists');
-  assert.match(button, /Settings \(coming soon\)/);
-  assert.match(button, /disabled/);
-  assert.match(button, /<circle cx="11" cy="6\.5" r="2"\/>/);
-  assert.match(button, /<circle cx="8" cy="17\.5" r="2"\/>/);
-  assert.match(button, /<circle cx="15" cy="12" r="2"\/>/);
-  assert.doesNotMatch(button, /a3\.8a3\.8|19\.4 13\.5/);
+test('workspace header does not render the unused settings placeholder', () => {
+  assert.doesNotMatch(html, /workspace-settings-button|Settings \(coming soon\)/);
+  assert.doesNotMatch(css, /workspace-settings-button/);
 });
 
 test('scrollable file, tree, preview, and properties panes use the same slim custom scrollbar', () => {
@@ -43,9 +37,14 @@ test('extension and package metadata are aligned at 1.4.5', () => {
   assert.match(html, /class="version-pill">1\.4\.5</);
 });
 
-test('changelog records the settings icon and scrollbar polish', () => {
+test('changelog records removal of the unused settings placeholder and scrollbar polish', () => {
   const release = changelog.split('## 1.4.2')[0];
   assert.match(release, /## 1\.4\.5/);
-  assert.match(release, /three-slider/i);
+  assert.match(release, /settings placeholder/i);
   assert.match(release, /scrollbar/i);
+});
+
+test('full-screen workspace folder icons use iOS Files blue without changing panel styling', () => {
+  assert.match(css, /:root\[data-display-mode="workspace"\] \.workspace-mono-icon\.workspace-list-folder-icon,[\s\S]*?:root\[data-display-mode="workspace"\] \.workspace-mono-icon\.grid-folder-icon\s*\{\s*color:\s*#0A84FF;/);
+  assert.match(css, /\.file-icon\.folder\s*\{\s*color:\s*var\(--ink\);\s*\}/);
 });

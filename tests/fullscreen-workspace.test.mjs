@@ -88,16 +88,15 @@ test('workspace launch key rejects arbitrary storage identifiers', () => {
   assert.throws(() => workspaceLaunchStorageKey('../../prefs'), TypeError);
 });
 
-test('workspace top bar aligns compact search, display controls, theme, and future settings', async () => {
+test('workspace top bar keeps the display and theme controls without a settings placeholder', async () => {
   const html = await read('sidepanel.html');
   const start = html.indexOf('<div class="top-actions">');
   const end = html.indexOf('</header>', start);
   const topActions = html.slice(start, end);
   assert.ok(topActions.indexOf('id="workspace-search-slot"') >= 0);
   assert.ok(topActions.indexOf('id="workspace-toggle"') > topActions.indexOf('id="workspace-search-slot"'));
-  assert.ok(topActions.indexOf('id="workspace-settings-button"') > topActions.indexOf('id="workspace-toggle"'));
-  assert.ok(topActions.indexOf('id="theme-toggle"') > topActions.indexOf('id="workspace-settings-button"'));
-  assert.match(topActions, /id="workspace-settings-button"[\s\S]*?disabled hidden/);
+  assert.ok(topActions.indexOf('id="theme-toggle"') > topActions.indexOf('id="workspace-toggle"'));
+  assert.doesNotMatch(topActions, /workspace-settings-button|Settings \(coming soon\)/);
 });
 
 test('workspace search options move into the command bar and sidebar matches the main surface', async () => {

@@ -930,10 +930,6 @@ kbd { min-width: 19px; padding: 2px 5px; border: 1px solid var(--line); border-r
 :root[data-display-mode="workspace"] .workspace-search-slot .search-box { width: 100%; height: 29px; min-height: 29px; padding: 0 9px; border-radius: 7px; box-shadow: none; }
 :root[data-display-mode="workspace"] .workspace-search-slot .search-box input { font-size: 10px; }
 :root[data-display-mode="workspace"] .workspace-search-slot .search-meta { display: none !important; }
-:root[data-display-mode="workspace"] #workspace-settings-button { width: 29px; height: 29px; border-radius: 7px; }
-:root[data-display-mode="workspace"] #workspace-settings-button[hidden] { display: none !important; }
-:root[data-display-mode="workspace"] #workspace-settings-button:disabled { opacity: .58; cursor: not-allowed; }
-:root[data-display-mode="workspace"] #workspace-settings-button svg { width: 15px; height: 15px; }
 :root[data-display-mode="workspace"] .workspace-command-end { gap: 7px; }
 :root[data-display-mode="workspace"] .workspace-command-end .search-meta-controls { min-width: 0; gap: 7px; }
 :root[data-display-mode="workspace"] .workspace-command-end #item-count { color: var(--muted); font-size: 9px; white-space: nowrap; }
@@ -949,18 +945,7 @@ kbd { min-width: 19px; padding: 2px 5px; border: 1px solid var(--line); border-r
 }
 
 
-/* 1.4.3 workspace polish: subtle settings glyph and quiet, slim scrollbars. */
-:root[data-display-mode="workspace"] #workspace-settings-button svg {
-  width: 16px;
-  height: 16px;
-  stroke-width: 1.65;
-}
-:root[data-display-mode="workspace"] #workspace-settings-button:disabled:hover {
-  border-color: transparent;
-  background: transparent;
-  color: var(--secondary);
-}
-
+/* Workspace polish: quiet, slim scrollbars. */
 /* Keep scrollbars unobtrusive until the user hovers or focuses a scroll area. */
 :is(.file-list, .folder-tree, .workspace-preview-content, .preview-content, .properties-content) {
   scrollbar-width: thin;
@@ -1136,6 +1121,10 @@ kbd { min-width: 19px; padding: 2px 5px; border: 1px solid var(--line); border-r
 :root[data-display-mode="workspace"] .workspace-mono-icon {
   color: var(--ink);
   filter: none;
+}
+:root[data-display-mode="workspace"] .workspace-mono-icon.workspace-list-folder-icon,
+:root[data-display-mode="workspace"] .workspace-mono-icon.grid-folder-icon {
+  color: #0A84FF;
 }
 :root[data-display-mode="workspace"] .grid-large-icon.workspace-mono-icon {
   filter: none;

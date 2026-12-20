@@ -191,7 +191,6 @@ let workspaceLaunch = null;
     $('#workspace-search-slot').hidden = false;
     $('#workspace-search-slot').append(searchSection);
     $('.workspace-command-end').prepend(searchMetaControls);
-    $('#workspace-settings-button').hidden = false;
     $('#search-input').placeholder = 'Search this folder';
     $('#workspace-address-slot').append($('#breadcrumbs'));
     $('#workspace-connect-slot').append(folderActions);

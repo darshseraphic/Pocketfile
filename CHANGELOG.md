@@ -2,6 +2,10 @@
 
 ## 1.4.5 - 2026-12-20
 
+### Workspace header cleanup
+- Remove the disabled Settings placeholder icon from the full-screen workspace header; keep the existing display-mode and theme controls intact.
+- Preserve the header layout and all workspace functionality.
+
 ### Explorer-style large-icon grid
 - Replace the previous generic grid tiles with the large-icon presentation from the supplied Explorer demo: dimensional blue folder artwork, green archive artwork, and document icons with extension-specific color labels.
 - Add visual variants for common web, image, document, spreadsheet, presentation, executable, source-code, and data-file extensions, with a readable generic fallback for uncommon or extensionless files.
