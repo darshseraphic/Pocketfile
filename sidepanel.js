@@ -858,11 +858,14 @@ let workspaceLaunch = null;
       try {
         windows = await fileProviders.connectWindows();
       } catch (nativeError) {
-        console.warn('PocketFiles could not connect to its Windows native host:', nativeError);
+        console.warn('PocketFiles could not connect to its optional Windows native host:', nativeError);
         setBrowserPickerFallback(true);
-        setConnected(Boolean(state.root), state.root ? (state.nativeMode ? 'Windows connected' : state.root.name) : 'Native host unavailable');
-        setFooter('Windows host unavailable · use the separate browser picker or check native host installation');
-        toast(describeFolderPickerError(nativeError), 5500);
+        setConnected(Boolean(state.root), state.root ? (state.nativeMode ? 'Windows connected' : state.root.name) : 'Browser picker available');
+        setFooter('Windows Native Host unavailable · click Use browser picker to choose a folder');
+        const hostUnavailable = nativeError?.code === 'host_unavailable' || nativeError?.code === 'unsupported';
+        toast(hostUnavailable
+          ? 'The optional Windows Native Host is not installed. Click “Use browser picker” to select a folder.'
+          : describeFolderPickerError(nativeError), 5500);
         return;
       }
 

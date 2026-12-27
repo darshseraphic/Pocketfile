@@ -3,7 +3,7 @@
 This guide explains how to install PocketFiles, connect folders, use each visible feature, understand the two filesystem providers, and troubleshoot common problems.
 
 - [Install the extension](#1-install-the-extension)
-- [Install the Windows Native Host](#2-install-the-windows-native-host)
+- [Windows Native Host (optional)](#2-windows-native-host-optional)
 - [Connect and switch folders](#3-connect-and-switch-folders)
 - [Understand the interface](#4-understand-the-interface)
 - [Browse folders](#5-browse-folders)
@@ -24,67 +24,24 @@ PocketFiles is distributed as an unpacked Chromium extension in this repository.
 
 1. Download the latest `PocketFiles-<version>-Windows.zip` asset from the [GitHub Releases page](https://github.com/darshseraphic/Pocketfile/releases) and extract it to a stable folder. You do not need to clone the repository.
 2. Double-click `Start.bat` and choose Chrome or Edge.
-3. Follow the verbose prerequisite checks. For normal releases, setup uses a self-contained precompiled Native Host; it does not install the .NET SDK, NuGet, Node.js, or Git. If the selected browser is not installed and `winget` is available, setup can offer to install it.
+3. Follow the prerequisite checks. If the selected browser is not installed and `winget` is available, setup can offer to install it. The setup does not download or install the optional Windows Native Host.
 4. When asked, confirm that Developer mode is enabled. Setup displays the correct address (`chrome://extensions/` for Chrome or `edge://extensions/` for Edge), but **does not open the browser automatically**. Open that address yourself.
 5. Confirm that the PocketFiles ZIP is extracted to the folder shown in the setup window.
 6. On the extensions page, enable **Developer mode**, click **Load unpacked**, and select the extracted PocketFiles folder containing `manifest.json`. Return to the setup window.
 7. Enter the 32-character Extension ID shown on the PocketFiles extension card. Setup validates its format and compares it with the browser profile entry (Preferences or Secure Preferences) for the exact folder. If the ID is wrong or cannot be verified, setup explains why and asks you to enter it again. Custom browser User Data folders can be supplied if you use a non-default profile.
-8. Setup downloads the version-matched precompiled Native Host, verifies its SHA-256 checksum and signature status, and registers it for the current Windows user.
-9. Return to the browser extensions page yourself, click **Reload** on PocketFiles, and open its side panel.
+8. Return to the browser extensions page yourself, click **Reload** on PocketFiles, and open its side panel. Click **Connect folder** and then **Use browser picker** if the optional Native Host is unavailable.
+
 ### Why is one browser step still required?
 
 A locally distributed unpacked extension must be approved by the browser user through Developer mode and **Load unpacked**. A generic local setup script cannot silently install a normal consumer Chrome/Edge extension. A one-click browser install requires publishing through the Chrome Web Store or using a managed enterprise deployment policy. See the [Chrome distribution guide](https://developer.chrome.com/docs/extensions/how-to/distribute).
 
-## 2. Install the Windows Native Host
+## 2. Windows Native Host (optional)
 
-The Native Host is installed automatically by `Start.bat` after the extension is loaded.
+PocketFiles supports two ways to access a selected folder. Browser mode uses the browser's File System Access API and is the standard mode for this setup. The guided installer deliberately does not download a separate Native Host archive, check its checksum, or register Native Messaging. No GitHub release download, Registry access, .NET runtime, or .NET SDK is required to use browser mode.
 
-### Requirements for normal users
+After setup, click **Connect folder**. If no compatible Native Host is registered, PocketFiles shows **Use browser picker**; click it directly and select a folder. Grant the browser the requested read/write permission. Browser mode supports the normal folder browsing and local indexing/search workflow.
 
-- Windows 10/11, 64-bit.
-- Chrome or Microsoft Edge.
-- Internet access during first setup to download the version-matched precompiled Native Host and checksum from the PocketFiles GitHub Release.
-
-You do **not** need Git, Node.js, the .NET SDK, or NuGet for a published release. The host is precompiled and self-contained by the Windows GitHub Actions release workflow.
-
-### What Start.bat does
-
-1. Checks 64-bit Windows, PowerShell, ZIP extraction, Registry access, HTTPS/TLS, and the selected browser. If the browser is missing, setup can offer installation through `winget`.
-2. Prints the selected extensions-page URL and asks you to confirm Developer mode. It never opens Chrome or Edge automatically.
-3. Asks you to confirm that the PocketFiles release ZIP has been extracted to the displayed project folder.
-4. Displays the exact **Load unpacked** instructions and waits for your confirmation.
-5. Prompts for the Extension ID, validates its 32-character Chromium format, and verifies that the ID belongs to the extension loaded from the exact project path. Wrong or unverified IDs are rejected and requested again.
-6. Downloads `PocketFiles.NativeHost-win-x64.zip` and its `.sha256` checksum from the release tag matching `manifest.json`.
-7. Verifies the ZIP checksum before extracting or registering the host.
-8. Verifies the executable Authenticode signature. A valid trusted signature is accepted; if the executable is unsigned, setup asks for explicit confirmation; an invalid or untrusted signature is rejected.
-9. Installs the executable into a unique release directory, writes the Native Messaging manifest, and registers the host under the current user's registry hive.
-10. Preserves the previous registration if the update fails.
-
-The installer runs per-user and normally does not require administrator privileges. It never permanently changes the PowerShell execution policy. If Authenticode signing has not been configured for that release, setup warns that the publisher is unverified, confirms the SHA-256 checksum over HTTPS, and asks before continuing. A present-but-invalid or untrusted signature stops installation.
-
-For Edge, run `Start.bat Edge`; for Chrome, run `Start.bat Chrome`. The setup output is verbose so dependency checks and installer decisions are visible.
-
-### Developer source build (optional)
-
-Contributors who need to build the host from source require the .NET 10 SDK, Windows PowerShell 5.1 or PowerShell 7, and internet access for NuGet restore:
-
-```powershell
-.\native-host\windows\Install-NativeHost.ps1 -ExtensionId YOUR_EXTENSION_ID -Browser Chrome -BuildFromSource
-```
-
-This source-build path is for development and CI. It is not required for a normal published release installation.
-
-### Confirm that the host is connected
-
-After setup, reload PocketFiles in the browser. The connection indicator should show Windows connected after the native handshake succeeds. Click **Connect folder** and select a folder in the Windows folder picker. The selected directory is registered as an approved root for the current Windows user.
-
-The root list is stored at:
-
-```text
-%LOCALAPPDATA%\PocketFiles\native-roots.json
-```
-
-PocketFiles stores the active root ID in browser extension storage. It does not store a duplicate Windows file catalogue in IndexedDB.
+The optional Windows Native Host enables Windows-specific integration, including Windows Search and native file-management/clipboard actions. Those features are unavailable without a compatible host installed and registered for the current extension ID. The host's source/build/registration workflow is separate from `Start.bat` and is not part of the normal browser-only setup.
 
 ## 3. Connect and switch folders
 
@@ -406,7 +363,7 @@ Use the layout button in the file toolbar to switch to the tile/grid view. Grid 
 
 Theme, provider-scoped Favorites, and provider-scoped Recents are kept in browser extension storage. Legacy shared Favorite/Recent lists are copied into both provider scopes once because older versions did not identify which provider created them.
 
-The extension does not declare website host permissions. The native host makes no network requests at runtime. Normal setup downloads the precompiled host and checksum over HTTPS; NuGet is used only for developer source builds and CI.
+The extension does not declare website host permissions. The native host makes no network requests at runtime. The normal setup is browser-only and does not download a Native Host. Any optional native component is deployed separately; NuGet/.NET tooling is relevant only to building that component from source.
 
 ## 14. Troubleshooting
 
@@ -441,24 +398,21 @@ The extension does not declare website host permissions. The native host makes n
 - If the browser profile file cannot be read while the browser is running, copy the ID first, close the browser completely, and enter the ID again so setup can re-read the saved profile.
 - Setup will not register an unverified ID; correct the folder/profile selection and retry.
 
-**The precompiled host download or checksum verification fails.**
+**The Windows Native Host is unavailable.**
 
-- Check internet access and retry `Start.bat`.
-- Confirm that the GitHub Release tag matches the `version` in `manifest.json`.
-- Confirm the release contains both `PocketFiles.NativeHost-win-x64.zip` and `PocketFiles.NativeHost-win-x64.zip.sha256`.
-- Do not bypass a checksum mismatch. Download the release again or report the release asset issue.
-- A .NET 10 SDK is needed only for a developer source build, not for normal installation.
+- This is expected in the standard browser-only setup. `Start.bat` does not download or register the optional Native Host.
+- Click **Use browser picker** to select a folder through the browser and grant access when prompted.
+- Windows-native features such as Windows Search and native file-management/clipboard actions require a compatible host to be installed and registered separately.
 
-**PocketFiles says the Windows host is unavailable or does not connect.**
+**A separately installed Windows host does not connect.**
 
-1. Confirm you installed the host for the same browser in which PocketFiles is loaded.
-2. Re-run `Start.bat` from the same project folder and select that browser.
-3. Confirm the generated manifest exists at `native-host/windows/pocketfiles-native-host.json` and that its `path` points to an existing `PocketFiles.NativeHost.exe` under `publish/releases/`.
-4. Reload PocketFiles at the browser extensions page. If the extension was already open, close and reopen the side panel.
+1. Confirm the host registration allows the exact extension ID shown on the PocketFiles card.
+2. Confirm the Native Messaging manifest points to an existing executable and is registered for the browser you are using.
+3. Reload PocketFiles on the browser extensions page and reopen the side panel.
 
 **The extension ID changed after moving the project.**
 
-The Native Messaging manifest allowlists one exact extension ID. Keep the unpacked project at its loaded path. If you intentionally move it, load it again from the new path and re-run `Start.bat` so the native host registration is updated.
+A separately registered Native Messaging manifest allowlists one exact extension ID. Keep the unpacked project at its loaded path. If you intentionally move it, load it again from the new path and update any separate Native Host registration to the new extension ID.
 
 **The folder picker does not appear.**
 
@@ -469,9 +423,8 @@ The Native Messaging manifest allowlists one exact extension ID. Keep the unpack
 
 **Windows blocks the downloaded host or displays an unknown-publisher warning.**
 
-- Confirm the archive came from the official PocketFiles GitHub Release and that the SHA-256 checksum passed.
-- The release is Authenticode-signed only when the maintainer has configured a valid code-signing certificate in GitHub Actions. If signing is not configured, Windows may identify the publisher as unknown. A checksum verifies file integrity but does not establish publisher identity.
-- Do not run a file whose checksum fails or whose source you do not trust.
+- Browser-only setup does not download or execute a Native Host binary.
+- Any separately distributed Native Host executable should come from a trusted source and be independently verified before registration.
 
 ### Browsing and file operations
 
@@ -572,7 +525,7 @@ This action intentionally traverses nested folders. Use **Cancel** in the progre
 
 **The side panel does not update after replacing project files.**
 
-Open the browser extensions page and click **Reload** on PocketFiles, then close and reopen the side panel. If the native C# host changed, run `Start.bat` first so the browser connects to the matching host build.
+Open the browser extensions page and click **Reload** on PocketFiles, then close and reopen the side panel. The standard setup does not install or update the optional native C# host.
 
 ## 15. Uninstall
 

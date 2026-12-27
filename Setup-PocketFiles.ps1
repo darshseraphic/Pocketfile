@@ -9,9 +9,6 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'Continue'
 $ProjectRoot = [System.IO.Path]::GetFullPath($PSScriptRoot)
 $ManifestPath = Join-Path $ProjectRoot 'manifest.json'
-$NativeInstaller = Join-Path $ProjectRoot 'native-host\windows\Install-NativeHost.ps1'
-$HostAssetName = 'PocketFiles.NativeHost-win-x64.zip'
-$Repository = 'darshseraphic/Pocketfile'
 
 function Write-Step([string]$Message) {
     Write-Host "`n================================================" -ForegroundColor DarkCyan
@@ -163,47 +160,22 @@ function Ensure-BrowserInstalled($Configuration) {
 }
 
 function Test-SetupDependencies($Configuration) {
-    Write-Step 'STEP 1/6 - Checking required dependencies'
-    Write-Verbose "Operating system: $([Environment]::OSVersion.VersionString)"
-    if (-not [Environment]::Is64BitOperatingSystem) {
-        throw 'PocketFiles Windows Native Host requires 64-bit Windows.'
-    }
-    Write-Host '[OK] 64-bit Windows detected.' -ForegroundColor Green
+    Write-Step 'STEP 1/5 - Checking required dependencies'
 
+    Write-Verbose "Operating system: $([Environment]::OSVersion.VersionString)"
     Write-Verbose "PowerShell version: $($PSVersionTable.PSVersion)"
     if ($PSVersionTable.PSVersion.Major -lt 5 -or ($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -lt 1)) {
         throw 'Windows PowerShell 5.1 or later is required. Update Windows PowerShell and rerun Start.bat.'
     }
-    Write-Host "[OK] PowerShell $($PSVersionTable.PSVersion) detected." -ForegroundColor Green
-
-    if (-not (Get-Command Expand-Archive -ErrorAction SilentlyContinue)) {
-        Write-Verbose 'Expand-Archive is unavailable; using the .NET ZIP extraction API instead.'
-        try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop }
-        catch { throw 'Windows ZIP extraction support is unavailable. Update Windows PowerShell before continuing.' }
-    } else {
-        Write-Host '[OK] Built-in ZIP extraction is available.' -ForegroundColor Green
-    }
-
-    if (-not (Test-Path 'HKCU:\' -PathType Container)) {
-        throw 'The current-user Windows Registry provider is unavailable. Native Host registration cannot continue.'
-    }
-    Write-Host '[OK] Current-user Registry access is available.' -ForegroundColor Green
-
-    # Windows PowerShell 5.1 may default to older TLS settings. Enforce TLS 1.2 for GitHub release downloads.
-    try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        Write-Host '[OK] HTTPS downloads configured for TLS 1.2 or newer.' -ForegroundColor Green
-    } catch {
-        throw "Could not configure secure HTTPS downloads: $($_.Exception.Message)"
-    }
+    Write-Host "[OK] Windows PowerShell $($PSVersionTable.PSVersion) detected." -ForegroundColor Green
 
     Ensure-BrowserInstalled $Configuration
-    Write-Host '[OK] No .NET SDK, .NET runtime, Node.js, Git, or NuGet setup is required for a published release.' -ForegroundColor Green
-    Write-Verbose 'The self-contained Native Host is downloaded from the matching GitHub Release; source compilation is reserved for contributors and CI.'
+    Write-Host '[OK] Browser extension setup requirements are satisfied.' -ForegroundColor Green
+    Write-Host '[INFO] Windows Native Host installation is optional and is not part of this setup.' -ForegroundColor Cyan
 }
 
 function Confirm-DeveloperModeEnabled($Configuration) {
-    Write-Step 'STEP 2/6 - Confirm browser Developer mode'
+    Write-Step 'STEP 2/5 - Confirm browser Developer mode'
     Write-Host "Open this address manually in $($Configuration.Name):" -ForegroundColor White
     Write-Host "  $($Configuration.ExtensionsPage)" -ForegroundColor Yellow
     Write-Host 'PocketFiles setup will NOT open a browser window automatically.' -ForegroundColor Yellow
@@ -216,13 +188,13 @@ function Confirm-DeveloperModeEnabled($Configuration) {
 }
 
 function Confirm-ProjectExtracted {
-    Write-Step 'STEP 3/6 - Confirm PocketFiles is extracted'
+    Write-Step 'STEP 3/5 - Confirm PocketFiles is extracted'
     Write-Host "PocketFiles folder: $ProjectRoot"
     $requiredFiles = @(
         (Join-Path $ProjectRoot 'manifest.json'),
         (Join-Path $ProjectRoot 'sidepanel.html'),
-        (Join-Path $ProjectRoot 'Setup-PocketFiles.ps1'),
-        $NativeInstaller
+        (Join-Path $ProjectRoot 'sidepanel.js'),
+        (Join-Path $ProjectRoot 'Setup-PocketFiles.ps1')
     )
 
     while ($true) {
@@ -257,7 +229,7 @@ function Confirm-ProjectExtracted {
 }
 
 function Confirm-LoadUnpacked($Configuration) {
-    Write-Step 'STEP 4/6 - Load PocketFiles in the browser'
+    Write-Step 'STEP 4/5 - Load PocketFiles in the browser'
 
     # Avoid asking returning users to load the same unpacked extension a second time.
     $existingUserDataPaths = @(Get-BrowserUserDataPaths $Configuration)
@@ -363,7 +335,7 @@ function Find-PocketFilesExtensionIds([string[]]$UserDataPaths, [string]$Expecte
 }
 
 function Read-VerifiedExtensionId($Configuration) {
-    Write-Step 'STEP 5/6 - Enter and verify the PocketFiles Extension ID'
+    Write-Step 'STEP 5/5 - Enter and verify the PocketFiles Extension ID'
     $userDataPaths = @(Get-BrowserUserDataPaths $Configuration)
     Write-Verbose "Browser profile roots to inspect: $($userDataPaths -join '; ')"
 
@@ -413,62 +385,6 @@ function Read-VerifiedExtensionId($Configuration) {
     }
 }
 
-function Get-OfficialNativeHost([string]$Version) {
-    $localPrebuilt = Join-Path $ProjectRoot 'native-host\windows\prebuilt\PocketFiles.NativeHost.exe'
-    if (Test-Path -LiteralPath $localPrebuilt -PathType Leaf) {
-        Write-Host 'Using the bundled precompiled Native Host.' -ForegroundColor Green
-        return $localPrebuilt
-    }
-
-    $releaseTag = "v$Version"
-    $releaseBase = "https://github.com/$Repository/releases/download/$releaseTag"
-    $temporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('PocketFiles.Setup.' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $temporaryRoot -Force | Out-Null
-    $zipPath = Join-Path $temporaryRoot $HostAssetName
-    $checksumPath = "$zipPath.sha256"
-    $extractPath = Join-Path $temporaryRoot 'extracted'
-
-    try {
-        Write-Step "Downloading the precompiled Windows Native Host ($releaseTag)"
-        Write-Verbose "Release URL: $releaseBase/$HostAssetName"
-        Write-Verbose 'Downloading the executable archive and SHA-256 checksum over HTTPS.'
-        $headers = @{ 'User-Agent' = 'PocketFiles-Setup'; 'Accept' = 'application/octet-stream' }
-        Invoke-WebRequest -Uri "$releaseBase/$HostAssetName" -OutFile $zipPath -Headers $headers -UseBasicParsing
-        Invoke-WebRequest -Uri "$releaseBase/$HostAssetName.sha256" -OutFile $checksumPath -Headers $headers -UseBasicParsing
-
-        $checksumText = (Get-Content -LiteralPath $checksumPath -Raw).Trim()
-        $expectedHash = ($checksumText -split '\s+')[0].ToUpperInvariant()
-        if ($expectedHash -notmatch '^[A-F0-9]{64}$') { throw 'The release checksum file is malformed.' }
-        $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToUpperInvariant()
-        if ($actualHash -ne $expectedHash) { throw 'The downloaded Native Host failed SHA-256 verification.' }
-        Write-Host '[OK] SHA-256 checksum verified.' -ForegroundColor Green
-
-        if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {
-            Expand-Archive -LiteralPath $zipPath -DestinationPath $extractPath -Force
-        } else {
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extractPath)
-        }
-        $hostFile = Get-ChildItem -LiteralPath $extractPath -Filter 'PocketFiles.NativeHost.exe' -File -Recurse | Select-Object -First 1
-        if (-not $hostFile) { throw 'The downloaded release archive does not contain PocketFiles.NativeHost.exe.' }
-
-        $signature = Get-AuthenticodeSignature -FilePath $hostFile.FullName
-        if ($signature.Status -eq 'Valid') {
-            Write-Host ("[OK] Windows code signature verified: {0}" -f $signature.SignerCertificate.Subject) -ForegroundColor Green
-        } elseif ($signature.Status -eq 'NotSigned') {
-            Write-Warning 'This release binary is not Authenticode-signed. Its SHA-256 checksum passed, but Windows cannot independently verify the publisher identity.'
-            if (-not (Read-YesNo 'Continue with this checksum-verified but unsigned binary?')) {
-                throw 'Setup cancelled because the Native Host is unsigned.'
-            }
-        } else {
-            throw ("The Native Host executable has an invalid or untrusted Authenticode signature ({0}). Installation was stopped." -f $signature.Status)
-        }
-        return $hostFile.FullName
-    } catch {
-        if (Test-Path -LiteralPath $temporaryRoot) { Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue }
-        throw
-    }
-}
 
 try {
     Write-Host ''
@@ -478,14 +394,10 @@ try {
     Write-Host "Project folder: $ProjectRoot"
     Write-Host 'Setup is interactive and verbose. It will not open Chrome or Edge automatically.' -ForegroundColor Gray
 
-    if (-not [Environment]::Is64BitOperatingSystem) { throw 'PocketFiles native mode requires 64-bit Windows.' }
     if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) { throw 'manifest.json was not found. Extract the complete PocketFiles release ZIP and run Start.bat from its root folder.' }
-    if (-not (Test-Path -LiteralPath $NativeInstaller -PathType Leaf)) { throw 'The Windows Native Host installer is missing from this PocketFiles package.' }
 
     $appManifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
-    $version = [string]$appManifest.version
-    if ([string]::IsNullOrWhiteSpace($version)) { throw 'Could not read the PocketFiles version from manifest.json.' }
-    Write-Host "PocketFiles version: $version" -ForegroundColor Gray
+    Write-Host "PocketFiles version: $($appManifest.version)" -ForegroundColor Gray
 
     $browserConfig = Get-BrowserConfiguration $Browser
     Test-SetupDependencies $browserConfig
@@ -494,22 +406,7 @@ try {
     Confirm-LoadUnpacked $browserConfig
     $extensionId = Read-VerifiedExtensionId $browserConfig
 
-    Write-Step 'STEP 6/6 - Download, verify, and install the Native Host'
-    $prebuiltHost = $null
-    $temporaryDownloadRoot = $null
-    try {
-        $prebuiltHost = Get-OfficialNativeHost -Version $version
-        if ($prebuiltHost -like (Join-Path ([System.IO.Path]::GetTempPath()) 'PocketFiles.Setup.*')) {
-            $temporaryDownloadRoot = Split-Path -Parent (Split-Path -Parent $prebuiltHost)
-        }
-
-        Write-Verbose "Calling native installer for browser '$Browser' and verified extension ID '$extensionId'."
-        & $NativeInstaller -ExtensionId $extensionId -Browser $Browser -PrebuiltHostPath $prebuiltHost
-    } finally {
-        if ($temporaryDownloadRoot -and (Test-Path -LiteralPath $temporaryDownloadRoot)) {
-            Remove-Item -LiteralPath $temporaryDownloadRoot -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
+    Write-Host '[OK] PocketFiles extension setup has been verified.' -ForegroundColor Green
 
     Write-Host ''
     Write-Host '================================================' -ForegroundColor Green
@@ -517,10 +414,10 @@ try {
     Write-Host '================================================' -ForegroundColor Green
     Write-Host "Browser: $Browser"
     Write-Host "Verified extension ID: $extensionId"
-    Write-Host 'Native Host installed and registered for your Windows user.' -ForegroundColor Green
+    Write-Host 'The Windows Native Host download and registration were skipped; they are not required for browser mode.' -ForegroundColor Cyan
     Write-Host "Now return to $($browserConfig.ExtensionsPage) and click Reload on PocketFiles." -ForegroundColor Gray
-    Write-Host 'Then open PocketFiles and choose Connect folder.' -ForegroundColor Gray
-    Write-Host 'No .NET SDK, .NET runtime, Node.js, Git, or NuGet installation was needed.' -ForegroundColor Green
+    Write-Host 'In PocketFiles, click Connect folder. If the optional Windows Native Host is unavailable, click Use browser picker to choose a folder.' -ForegroundColor Gray
+    Write-Host 'Browser mode uses the browser folder picker and does not require a GitHub release download, Registry registration, or .NET runtime.' -ForegroundColor Green
 } catch {
     Write-Host ''
     Write-Host ('SETUP FAILED: ' + $_.Exception.Message) -ForegroundColor Red

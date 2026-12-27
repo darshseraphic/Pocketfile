@@ -110,9 +110,9 @@ Windows Search queries the local `SystemIndex` catalogue through the Windows Sea
 
 ## What is its current status?
 
-The source tree in this repository is **PocketFiles 1.4.5**. It includes the Windows native provider, browser folder provider, native file workflows, compact side panel, and full-screen Explorer-style workspace with expandable folder navigation, Details view, an Explorer-demo-inspired large-icon grid, independent tabs, navigation history, and an optional live Preview pane. The latest workspace polish adds subtle, theme-aware scrollbars for the file list, folder tree, preview, and properties panes. A tagged Windows release publishes two ready-to-use assets: `PocketFiles-1.4.5-Windows.zip` (the complete extension folder, including `Start.bat`) and `PocketFiles.NativeHost-win-x64.zip` (the precompiled self-contained Native Host). Each asset has a companion SHA-256 file.
+The source tree in this repository is **PocketFiles 1.4.5**. It includes the Windows-native provider integration, browser folder provider, native file workflows, compact side panel, and full-screen Explorer-style workspace with expandable folder navigation, Details view, an Explorer-demo-inspired large-icon grid, independent tabs, navigation history, and an optional live Preview pane. The latest workspace polish adds subtle, theme-aware scrollbars for the file list, folder tree, preview, and properties panes. The normal Windows ZIP contains the browser extension and guided setup; `Start.bat` no longer depends on a separately published Native Host asset, so a missing host release cannot block browser-mode installation.
 
-The repository separates cross-platform JavaScript regression tests from Windows-native build and installer validation. The JavaScript suite checks UI/provider behavior and source-level integration contracts. The Windows suite publishes the C# Native Host with the .NET 10 SDK and executes the PowerShell installer in an isolated per-run registry location. Normal users install a precompiled host from the versioned GitHub Release and do not need the .NET SDK. Neither automated suite replaces final interactive verification in Chrome or Edge.
+The repository separates cross-platform JavaScript regression tests from Windows-native build and installer validation. The JavaScript suite checks UI/provider behavior and source-level integration contracts. The Windows suite is for validating the optional C# Native Host build and registration flow. The standard user setup is browser-only and does not install a native binary. Neither automated suite replaces final interactive verification in Chrome or Edge.
 
 PocketFiles is loaded as an unpacked extension in this project workflow; this repository does not include a browser-store installation package.
 
@@ -137,12 +137,11 @@ Windows native mode does not load the browser indexer or open its IndexedDB cata
 
 ### For normal use
 
-- Windows 10 or Windows 11, 64-bit, for Windows native mode.
-- Google Chrome 141 or later for the full-screen workspace transition (the release uses `chrome.sidePanel.close`). The Manifest V3 extension and native provider are designed for desktop Chromium browsers; Edge should be tested against its exposed Side Panel API version.
+- Windows with a desktop Chromium browser (Chrome or Edge).
+- Google Chrome 141 or later for the full-screen workspace transition (the release uses `chrome.sidePanel.close`).
 - The PocketFiles release ZIP extracted to a folder you can keep in place.
-- Internet access on first native setup so `Start.bat` can download the precompiled Native Host release asset and its SHA-256 checksum.
 
-You do **not** need Git, Node.js, the .NET SDK, or a separate .NET runtime to install a published release. The Native Host is built in GitHub Actions as a self-contained Windows x64 executable.
+Browser mode does not require 64-bit Windows, Git, Node.js, the .NET SDK, a separate .NET runtime, Registry access, or an additional Native Host download. Those Windows-only requirements apply only if you separately deploy the optional Windows Native Host.
 
 ### One browser-required action
 
@@ -157,7 +156,7 @@ This one-time browser confirmation cannot be silently bypassed by a generic loca
 - .NET 10 SDK and Windows PowerShell 5.1 or PowerShell 7 for source builds and native tests.
 - Internet access for NuGet restore during a source build.
 
-The .NET SDK is a development/test dependency only. It is not needed by users installing a published precompiled release.
+The .NET SDK is a development/test dependency only. It is not needed by users installing the browser extension in browser mode.
 
 ## Install PocketFiles
 
@@ -169,23 +168,16 @@ The .NET SDK is a development/test dependency only. It is not needed by users in
 4. In the setup window, confirm that Developer mode is enabled. The script prints `chrome://extensions/` or `edge://extensions/` but does not open a browser window automatically.
 5. Confirm that the ZIP was extracted. On the browser extensions page, enable **Developer mode**, click **Load unpacked**, select the extracted PocketFiles project folder containing `manifest.json`, and return to setup.
 6. Enter the extension ID shown on the PocketFiles extension card. Setup checks that it is exactly 32 characters and matches the extension loaded from this exact project folder; an incorrect ID is rejected and requested again.
-7. Setup downloads the precompiled version-matched Native Host, verifies its SHA-256 checksum and signature status, and registers the host for the current Windows user.
-8. Manually return to the browser extensions page, click **Reload** on PocketFiles, and open its side panel.
-9. In PocketFiles, click **Connect folder** and choose a Windows folder.
+7. Manually return to the browser extensions page, click **Reload** on PocketFiles, and open its side panel.
+8. In PocketFiles, click **Connect folder**. If the optional Windows Native Host is not installed, click **Use browser picker** and choose a folder.
 
 For an existing unpacked installation loaded from this exact project path, enter its displayed extension ID when prompted; setup validates it against the browser profile and proceeds without asking you to load the extension again. For Edge, run `Start.bat Edge`; for Chrome, run `Start.bat Chrome`.
 
-The Native Host executable is installed into a unique versioned directory under `native-host/windows/publish/releases` in the extracted project folder, and the Native Messaging registration is written under the current user's `HKCU` registry hive. The installer normally does not require administrator privileges. It installs into a unique versioned directory and updates the registered manifest only after the executable has been verified, preserving any previous working registration if installation fails.
+The guided setup installs the browser extension only. It deliberately does not download a separate Native Host archive, retrieve a checksum, or write Native Messaging registry entries. Browser mode is sufficient for ordinary folder browsing and does not require the Native Host, GitHub release downloads, Registry access, or .NET. The Windows Native Host remains an optional integration for Windows-specific features such as Windows Search and native file-management/clipboard operations.
 
-### If you downloaded a development snapshot before the matching release asset exists
+### Windows Native Host (optional)
 
-The normal installer expects the precompiled asset named `PocketFiles.NativeHost-win-x64.zip` on the GitHub Release matching the version in `manifest.json`. If that version has not been published yet, setup stops with an actionable message; it does not install developer tools or compile from source for an end user. Contributors can explicitly build the host:
-
-```powershell
-.\native-host\windows\Install-NativeHost.ps1 -ExtensionId YOUR_EXTENSION_ID -Browser Chrome -BuildFromSource
-```
-
-The fallback is for development and CI, not the recommended end-user installation route.
+The application retains support for a separately installed and registered Windows Native Host, but the standard `Start.bat` flow does not install it. Without that component, use **Use browser picker** to select a folder. Windows-native features remain unavailable until a compatible host is independently built and registered for the extension ID shown by your browser.
 
 ### Connect a folder
 
@@ -202,7 +194,7 @@ There are **no user-configurable API keys, cloud accounts, `.env` files, or requ
 
 During setup, `Start.bat` asks which browser to configure and runs dependency checks in verbose mode. It prints the selected extensions-page URL but never opens the browser automatically. You confirm Developer mode and extraction, follow the Load unpacked steps yourself, and enter the extension ID. Setup verifies that ID against the browser's stored extension path for the exact PocketFiles folder; a wrong or unverified ID is rejected and requested again.
 
-The setup script downloads the precompiled Native Host asset that matches the project version from the public GitHub Release and checks its SHA-256 checksum before installation. It does not install the .NET SDK or run NuGet restore during a normal user installation. Contributors can use `-BuildFromSource`, which requires .NET 10 SDK and NuGet access.
+The setup script only prepares and verifies the unpacked browser extension. It does not contact GitHub to fetch a Native Host, validate a host checksum, or register Native Messaging. Browser mode does not require the .NET SDK or NuGet.
 
 The release workflow supports Authenticode signing when the maintainer configures the `POCKETFILES_SIGNING_PFX_BASE64` and `POCKETFILES_SIGNING_PFX_PASSWORD` GitHub Actions secrets with a trusted code-signing certificate that includes its private key. To configure it, create a PFX from the certificate using the certificate provider's tooling, then add two repository secrets under **Settings → Secrets and variables → Actions**. Generate the Base64 value locally with PowerShell:
 
@@ -210,7 +202,7 @@ The release workflow supports Authenticode signing when the maintainer configure
 [Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\secure\PocketFiles-CodeSigning.pfx')) | Set-Clipboard
 ```
 
-Paste that value into `POCKETFILES_SIGNING_PFX_BASE64` and the PFX password into `POCKETFILES_SIGNING_PFX_PASSWORD`. Never commit the PFX, private key, password, or Base64 value to the repository. The GitHub Release workflow signs the executable before packaging it, verifies the signature, and uploads the checksum. If signing secrets are not configured, the release binary remains unsigned; setup verifies its SHA-256 checksum and asks the user to explicitly approve continuing. A checksum is an integrity check, not a substitute for a trusted code-signing certificate. Re-run the tagged release workflow after configuring the secrets to replace the unsigned assets with signed assets.
+Paste that value into `POCKETFILES_SIGNING_PFX_BASE64` and the PFX password into `POCKETFILES_SIGNING_PFX_PASSWORD`. Never commit the PFX, private key, password, or Base64 value to the repository. The optional Windows Native Host release workflow can sign its executable before packaging, verify the signature, and upload a checksum. The normal browser-only setup does not download or execute that binary. When deploying a Native Host separately, treat a checksum as an integrity check, not as a substitute for a trusted code-signing certificate.
 
 The native host stores approved Windows roots for the current user in `%LOCALAPPDATA%\PocketFiles\native-roots.json`. The extension keeps the active root ID and interface preferences in browser extension storage. Browser folder handles and discovered catalogue data are stored in IndexedDB for browser mode. Windows Search settings are managed by Windows, not by PocketFiles.
 
@@ -231,8 +223,8 @@ The native host stores approved Windows roots for the current user in `%LOCALAPP
 | `native-host/windows/WindowsSearchClient.cs`, `SearchInterop.cs` | Windows Search query generation and OLE DB interop. |
 | `native-host/windows/WindowsFileOperations.cs`, `WindowsFileManagement.cs`, `NativeClipboard.cs` | Metadata, open/run/reveal, reads, clipboard, ZIP, upload, and file-management operations. |
 | `native-host/windows/RootManager.cs`, `ApprovedPathResolver.cs` | Approved-root registration and path-boundary enforcement. |
-| `Start.bat`, `Setup-PocketFiles.ps1` | Guided bootstrap: verbose prerequisite checks, Developer mode and extraction confirmation, manual Load unpacked instructions, extension-ID verification, prebuilt host download, and Native Messaging registration. |
-| `Setup-PocketFiles.ps1` | Guided one-command setup, browser-profile extension-ID discovery, prebuilt host download, and checksum verification. |
+| `Start.bat`, `Setup-PocketFiles.ps1` | Guided browser bootstrap: prerequisite checks, Developer mode and extraction confirmation, manual Load unpacked instructions, and extension-ID verification. |
+| `Setup-PocketFiles.ps1` | Guided browser-only setup and browser-profile extension-ID verification; does not download or register a Native Host. |
 | `native-host/windows/Install-NativeHost.ps1`, `Uninstall-NativeHost.ps1` | Native Host registration, versioned installation, rollback, and removal. |
 | `index-db.js`, `indexer.js`, `search-worker.js` | Browser-mode IndexedDB catalogue, directory discovery, and local name/path search. Loaded on demand in browser mode. |
 | `list-utils.js`, `selection-utils.js`, `zip.js` | Pagination/virtualization helpers, selection utilities, and browser ZIP support. |
